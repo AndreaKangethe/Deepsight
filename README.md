@@ -97,7 +97,53 @@ The `ASIVM_` prefix and the `asivm` database name are compatibility identifiers 
 - Use PostgreSQL (the bundled `docker-compose.yml`) for anything beyond a demonstration. Change `POSTGRES_PASSWORD`.
 - Run one application replica.
 - Back up with `scripts/backup.py` (backup, check, restore). The backup is **unencrypted JSON** that contains password hashes and the secret key, so store it accordingly. Restore needs a separate empty database.
-- `GET /api/health` is the readiness check. `/api/metrics` returns Prometheus text for signed-in users. Administrators can inspect `/api/jobs` and `/api/webhooks/deliveries`.
+- `GET /api/health` is the readiness check. `/api/metrics` returns Prometheus text for signed-in users. Administrators can monitor jobs and webhook deliveries in **Administration**; use the API commands below for automation.
+
+### Administrator API commands
+
+Sign in through `/api/auth/login` to obtain an administrator Bearer token. Set it in your shell without putting the token or password directly into a command's history:
+
+```bash
+export DEEPSIGHT_URL="http://localhost:8000"
+read -rsp "Administrator Bearer token: " TOKEN
+printf '\n'
+export TOKEN
+```
+
+Inspect the runtime settings and recent background jobs:
+
+```bash
+curl -fsS "$DEEPSIGHT_URL/api/system/settings" -H "Authorization: Bearer $TOKEN"
+curl -fsS "$DEEPSIGHT_URL/api/jobs" -H "Authorization: Bearer $TOKEN"
+curl -fsS -X PUT "$DEEPSIGHT_URL/api/settings/assessment-age" \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  --data '{"hours":168}'
+```
+
+Pause or resume the scheduler. Pausing prevents new automatic work from being enqueued; it does not cancel queued jobs or stop the worker. The deployment must have `ASIVM_SCHEDULER=true` for this control to be available.
+
+```bash
+curl -fsS -X PUT "$DEEPSIGHT_URL/api/system/scheduler" \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  --data '{"paused":true}'
+curl -fsS -X PUT "$DEEPSIGHT_URL/api/system/scheduler" \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  --data '{"paused":false}'
+```
+
+Retry a failed job or webhook delivery by its ID. These operations can repeat collection or send an event to an external destination; only retry work you intend to run again.
+
+```bash
+curl -fsS -X POST "$DEEPSIGHT_URL/api/jobs/123/retry" \
+  -H "Authorization: Bearer $TOKEN"
+curl -fsS "$DEEPSIGHT_URL/api/webhooks/deliveries" \
+  -H "Authorization: Bearer $TOKEN"
+curl -fsS -X POST "$DEEPSIGHT_URL/api/webhooks/dispatch" \
+  -H "Authorization: Bearer $TOKEN"
+curl -fsS -X POST "$DEEPSIGHT_URL/api/webhooks/deliveries/123/retry" \
+  -H "Authorization: Bearer $TOKEN"
+unset TOKEN
+```
 
 ## Checks
 
