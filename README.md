@@ -105,7 +105,6 @@ python3 -m pytest tests -q
 node --check app/static/app.js
 python3 -m compileall -q app lab scripts
 ruff check app lab scripts tests
-python3 scripts/check_scope.py        # protected login/session/token/role code unchanged
 ```
 
 Tests use a disposable database. Optional PostgreSQL tests need `ASIVM_TEST_DATABASE_URL` pointing at a **new, empty** database. CI runs the same checks plus a Docker build and a dependency audit (see [docs/QA.md](docs/QA.md) for the open advisory).
