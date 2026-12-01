@@ -587,7 +587,7 @@ P.admin = async m => {
         `<span class="primary">${esc(x.username)}</span>`, badge(x.role, "neutral"),
         x.active ? badge("active", "ok") : badge("disabled", "neutral"),
         x.last_login ? when(x.last_login) : '<span class="mut">never</span>', x.created_at ? when(x.created_at) : '<span class="mut">–</span>',
-        `<details class="admin-user-edit"><summary>Edit access</summary><form class="admin-user-form" data-user-form="${x.id}"><label>Role<select name="role">${["administrator", "analyst", "manager", "readonly"].map(r => `<option ${r === x.role ? "selected" : ""}>${r}</option>`).join("")}</select></label><label class="admin-active"><span>Account active</span><input name="active" type="checkbox" ${x.active ? "checked" : ""}></label><label>Set temporary password<input name="password" type="password" minlength="12" maxlength="256" autocomplete="new-password" placeholder="Leave blank to keep current"></label><button class="btn sm pri">Save changes</button></form></details>`] }))) +
+        `<details class="admin-user-edit"><summary>Edit access</summary><form class="admin-user-form" data-user-form="${x.id}"><label>Role<select name="role">${["administrator", "analyst", "manager", "readonly"].map(r => `<option ${r === x.role ? "selected" : ""}>${r}</option>`).join("")}</select></label><label class="admin-active"><span>Account active</span><input name="active" type="checkbox" ${x.active ? "checked" : ""}></label><label>Set temporary password<input name="password" type="password" minlength="12" maxlength="256" autocomplete="new-password" placeholder="Leave blank to keep current"></label><button class="btn sm pri">Save changes</button></form></details> <button class="btn sm dng" data-user-delete="${x.id}" aria-label="Delete user ${esc(x.username)}" ${x.username === S.user.username ? "disabled title=\"You cannot delete your own account\"" : ""}>Delete</button>`] }))) +
       adminPager("users", result, "userPage") +
       `<div class="sect" style="padding:0 16px">Create user</div>` +
       pb(`<form class="fbar admin-user-form" id="uf" style="margin:0"><label>Username<input name="u" placeholder="3–64 characters" required minlength="3" maxlength="64" pattern="[A-Za-z0-9_.@\\-]+" autocomplete="off"></label><label>Temporary password<input name="p" type="password" placeholder="12+ characters" required minlength="12" maxlength="256" autocomplete="new-password"></label><label>Role<select name="r"><option>readonly</option><option>manager</option><option>analyst</option><option>administrator</option></select></label><button class="btn pri">${ic("plus", "sm")}Create user</button></form>`);
@@ -642,6 +642,16 @@ P.admin = async m => {
     if (!Object.keys(body).length) return toast("No user changes to save.", "info");
     if (!await confirmDialog({ title: "Apply user account changes?", message: "Role, active-state or password changes revoke the user's existing sessions. At least one active administrator must remain.", confirm: "Save account changes" })) return;
     try { await api(`/users/${user.id}`, { method: "PATCH", body }); toast("User updated; active sessions were revoked when required.", "ok"); render(); }
+    catch (x) { toast(x.message, "err"); }
+  });
+  $$("[data-user-delete]", m).forEach(button => button.onclick = async () => {
+    const user = userRows.find(row => row.id === +button.dataset.userDelete);
+    if (!user) return toast("User is no longer on this page. Refresh and try again.", "warn");
+    if (user.username === S.user.username) return toast("You cannot delete your own account.", "warn");
+    if (!await confirmDialog({ title: `Delete ${user.username}?`,
+      message: "This permanently removes the account and revokes its sessions. This cannot be undone. At least one active administrator must remain.",
+      confirm: "Delete user", danger: true })) return;
+    try { await api(`/users/${user.id}`, { method: "DELETE" }); toast(`User ${user.username} deleted`, "ok"); render(); }
     catch (x) { toast(x.message, "err"); }
   });
   const userFilter = $("#users-filter", m); if (userFilter) userFilter.onsubmit = e => { e.preventDefault(); S.admin.userQuery = new FormData(userFilter).get("q").trim(); S.admin.userPage = 1; render(); };

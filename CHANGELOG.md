@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Added audited administrator account deletion with self-delete and last-active-administrator safeguards.
 - Fixed the NVD vulnerability migration on PostgreSQL by using a supported timestamp column type.
 - Added administrator workflows for editing user roles/active state/passwords, monitoring and retrying failed jobs/webhook deliveries, viewing integration health, changing assessment freshness, and pausing/resuming the scheduler.
 - Expanded global search to vulnerability catalog entries, integrations and reports; added report filtering and consistent loading, error and empty states.
