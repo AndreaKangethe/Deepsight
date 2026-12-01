@@ -57,6 +57,7 @@ def test_admin_user_lists_are_paginated_and_searchable(admin_platform):
     assert client.get("/api/users?page=1&size=201", headers=headers).status_code == 422
     reader_headers = {"Authorization": f"Bearer {tokens['reader']}"}
     assert client.get("/api/users", headers=reader_headers).status_code == 403
+    assert client.delete("/api/users/1", headers=reader_headers).status_code == 403
     assert client.get("/api/audit", headers=reader_headers).status_code == 403
     assert client.get("/api/audit").status_code == 401
 
@@ -74,6 +75,57 @@ def test_concurrent_admin_changes_cannot_remove_the_final_admin(admin_platform):
     with ThreadPoolExecutor(max_workers=2) as pool:
         responses = list(pool.map(lambda pair: demote(*pair), [
             (tokens["admin-a"], admin_b), (tokens["admin-b"], admin_a),
+        ]))
+
+    assert sum(response.status_code == 200 for response in responses) == 1
+    with sessions() as db:
+        assert db.query(User).filter_by(role="administrator", active=True).count() == 1
+
+
+def test_admin_can_delete_user_and_recreated_account_does_not_restore_old_token(admin_platform):
+    client, sessions, tokens = admin_platform
+    admin_headers = {"Authorization": f"Bearer {tokens['admin-a']}"}
+    old_headers = {"Authorization": f"Bearer {tokens['reader']}"}
+    with sessions() as db:
+        reader = db.query(User).filter_by(username="reader").one()
+        reader_id = reader.id
+        admin_id = db.query(User).filter_by(username="admin-a").one().id
+
+    deleted = client.delete(f"/api/users/{reader_id}", headers=admin_headers)
+    assert deleted.status_code == 200
+    assert deleted.json()["deleted"] == {"id": reader_id, "username": "reader"}
+    assert client.get("/api/auth/me", headers=old_headers).status_code == 401
+    assert client.delete(f"/api/users/{reader_id}", headers=admin_headers).status_code == 404
+    assert client.delete(f"/api/users/{admin_id}", headers=admin_headers).status_code == 400
+
+    recreated = client.post("/api/users", headers=admin_headers, json={
+        "username": "reader", "password": "Reader-Recreated-Password-1", "role": "readonly",
+    })
+    assert recreated.status_code == 201
+    assert client.get("/api/auth/me", headers=old_headers).status_code == 401
+    login = client.post("/api/auth/login", json={
+        "username": "reader", "password": "Reader-Recreated-Password-1",
+    })
+    assert login.status_code == 200
+    assert client.get("/api/auth/me", headers={
+        "Authorization": f"Bearer {login.json()['token']}",
+    }).status_code == 200
+    events = client.get("/api/audit?user=admin-a&action=user.delete", headers=admin_headers).json()["items"]
+    assert events and events[0]["resource"] == f"user:{reader_id}"
+    assert events[0]["detail"]["username"] == "reader"
+
+
+def test_concurrent_admin_deletions_leave_one_active_admin(admin_platform):
+    client, sessions, tokens = admin_platform
+    with sessions() as db:
+        ids = {user.username: user.id for user in db.query(User).filter(User.role == "administrator")}
+
+    def delete(token, target):
+        return client.delete(f"/api/users/{target}", headers={"Authorization": f"Bearer {token}"})
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        responses = list(pool.map(lambda pair: delete(*pair), [
+            (tokens["admin-a"], ids["admin-b"]), (tokens["admin-b"], ids["admin-a"]),
         ]))
 
     assert sum(response.status_code == 200 for response in responses) == 1

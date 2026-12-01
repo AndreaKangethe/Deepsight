@@ -8,15 +8,15 @@ Run from the project root on the current worktree.
 
 | Command | Result |
 |---|---|
-| `python -m pytest tests -q` | **108 passed** in about 34 s |
+| `python -m pytest tests -q` | **111 passed** in about 35 s |
 | `ruff check app lab scripts tests` | All checks passed |
 | `node --check app/static/app.js` | ok |
 | `python -m compileall -q app lab scripts` | ok |
 | `pip-audit -r requirements.txt` | No known vulnerabilities found |
 
-The retired protected-scope baseline test was removed; it invoked `scripts/check_scope.py`, which is absent, and the project explicitly has no permanently protected code area or baseline comparison. The suite passes without that obsolete check. PyJWT 2.15.1 is pinned in `requirements.txt` and `constraints.txt`; the dependency audit found no known vulnerabilities in the current requirements.
+The retired protected-scope baseline test was removed; it invoked `scripts/check_scope.py`, which is absent, and the project explicitly has no permanently protected code area or baseline comparison. The suite passes without that obsolete check. PyJWT 2.15.1 is pinned in `requirements.txt` and `constraints.txt`; the dependency audit found no known vulnerabilities in the current requirements. Administrator account deletion is covered for authorization, audit retention, token invalidation on deletion/recreation, self-deletion rejection and concurrent last-admin protection.
 
-**Not re-run in this pass:** PostgreSQL suite (no database available), Docker build and lab, full browser walkthrough, backup/restore, load tests, fixed evaluation. Focused local browser checks covered Coverage, Effectiveness, Intelligence, Administration system/users/operations/settings/webhooks, global search, reports and integrations. The user create/edit flow succeeded, and the browser reported no console errors or warnings. Results in sections 1–2 are historical and still describe the unchanged engines.
+**Not re-run in this pass:** PostgreSQL suite (no database available), Docker build and lab, full browser walkthrough, backup/restore, load tests, fixed evaluation. Focused local browser checks covered Coverage, Effectiveness, Intelligence, Administration system/users/operations/settings/webhooks, global search, reports and integrations. The user create/edit flow succeeded, and the browser reported no console errors or warnings. The new user-delete endpoint is covered by API tests; its browser interaction has not yet been smoke-tested. Results in sections 1–2 are historical and still describe the unchanged engines.
 
 ## Original 1.1.0 record (15 November 2026)
 

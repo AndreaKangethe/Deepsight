@@ -1,5 +1,6 @@
 """REST API (all routes under /api). Authentication is JWT bearer; authorization is role based."""
 import json
+import secrets
 from datetime import timedelta
 from typing import Literal, Optional
 
@@ -106,7 +107,8 @@ def users(page: int = Query(1, ge=1), size: int = Query(50, ge=1, le=200),
 def create_user(body: UserIn, request: Request, db: Session = Depends(get_db), admin: User = Depends(require(*ADMIN))):
     if db.query(User).filter(func.lower(User.username) == body.username.lower()).first():
         raise HTTPException(409, "username already exists")
-    u = User(username=body.username, pw_hash=hash_password(body.password), role=body.role)
+    u = User(username=body.username, pw_hash=hash_password(body.password), role=body.role,
+             session_version=secrets.randbelow(2**31 - 1) + 1)
     db.add(u)
     db.flush()
     audit(db, admin, "user.create", f"user:{u.id}", {"role": u.role}, request)
@@ -148,6 +150,33 @@ def patch_user(uid: int, body: UserPatch, request: Request, db: Session = Depend
                "sessions_revoked": bool(changed_identity or body.password)}, request)
         db.commit()
         return {"ok": True, "sessions_revoked": bool(changed_identity or body.password)}
+
+
+@router.delete("/users/{uid}")
+def delete_user(uid: int, request: Request, db: Session = Depends(get_db),
+                admin: User = Depends(require(*ADMIN))):
+    with ADMIN_USER_LOCK:
+        admin_id = admin.id
+        db.rollback()
+        admin = db.get(User, admin_id)
+        if not admin or not admin.active or admin.role != "administrator":
+            raise HTTPException(403, "administrator privileges are no longer active")
+        db.query(User).filter(User.role == "administrator", User.active.is_(True)).with_for_update().all()
+        user = db.get(User, uid)
+        if not user:
+            raise HTTPException(404, "not found")
+        if user.id == admin.id:
+            raise HTTPException(400, "you cannot delete your own account")
+        if user.role == "administrator" and user.active:
+            active_admins = db.query(User).filter(User.role == "administrator", User.active.is_(True)).count()
+            if active_admins <= 1:
+                raise HTTPException(409, "at least one active administrator must remain")
+        deleted_username = user.username
+        audit(db, admin, "user.delete", f"user:{user.id}",
+              {"username": user.username, "role": user.role, "active": user.active}, request)
+        db.delete(user)
+        db.commit()
+        return {"ok": True, "deleted": {"id": uid, "username": deleted_username}}
 
 
 # ------------------------------------------------------------------ assets

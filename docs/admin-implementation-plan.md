@@ -19,9 +19,9 @@ Relevant implementation:
 
 ### Findings and resolutions
 
-1. **Last administrator protection:** account updates now serialize through a process lock, re-check the acting administrator after waiting, and lock active administrator rows where supported. A role/active-state change that would remove the last active administrator is rejected.
+1. **Last administrator protection:** account updates and deletion serialize through a process lock, re-check the acting administrator after waiting, and lock active administrator rows where supported. A role/active-state change or deletion that would remove the last active administrator is rejected; administrators cannot delete their own account.
 2. **Audit completeness and transaction boundary:** the audit helper no longer commits. Covered API mutations commit the audit row with the business change; manual observation submissions record their audit event with the durable receive transaction, and collection/import completion records share the completion transaction. Sensitive detail keys are recursively redacted.
-3. **Session lifecycle:** JWTs contain a per-user session version. Password, role, or active-state updates increment it and revoke existing tokens. The browser refreshes identity on window focus; a revoked session returns to sign-in.
+3. **Session lifecycle:** JWTs contain a per-user session version. Password, role, or active-state updates increment it and revoke existing tokens. Deleted users' tokens stop resolving; newly created accounts receive a nonzero session version so reusing a deleted username cannot revive its old tokens. The browser refreshes identity on window focus; a revoked session returns to sign-in.
 4. **Operational exposure:** public `/api/health` now returns only readiness status. Unexpected exceptions are logged with a request ID and return a generic response; integration, collection, job, webhook, and observation error fields no longer return raw exception text.
 5. **Usability and verification gaps:** user and audit lists now have bounded server pagination and filters; the admin UI has page controls, detail disclosure, accessible tabs, and narrow-screen layout refinements.
 
@@ -31,6 +31,7 @@ Relevant implementation:
 
 - Never permit an administrative change to leave the system without an active administrator.
 - Make security-sensitive mutations and their audit records succeed or fail together.
+- Let administrators permanently delete accounts while preserving audit history and an active-administrator safeguard.
 - Define and test the security-relevant audit events and prevent secrets/passwords from entering event details.
 - Make password changes take effect for existing sessions and refresh the browser's displayed identity/role.
 - Review operational endpoints and error responses for appropriate authentication and safe disclosure.
@@ -51,19 +52,20 @@ Relevant implementation:
 | `GET /api/users` | Administrator-only; supports `page`, `size` (1–200), and a literal username substring filter `q`; stable ID ordering; returns `{total, page, size, items}` and clamps out-of-range pages. |
 | `POST /api/users` | Administrator-only; preserves validation and `201`; commits the user and audit row together and never records password material. |
 | `PATCH /api/users/{uid}` | Administrator-only; preserves self-demotion/disable protection, rejects last-active-administrator removal, and increments the session version when role, active status, or password changes. |
+| `DELETE /api/users/{uid}` | Administrator-only; permanently deletes the account and audits the actor and target in the same transaction. Rejects self-deletion and removal of the last active administrator. A recreated username receives a fresh session version, so old tokens stay invalid. |
 | `GET /api/audit` | Administrator-only; supports newest-first `page`/`size` (1–200), actor and action-prefix filters, and returns `{total, page, size, items}`. The legacy `limit` query parameter remains as an alias for `size`; clients must consume the paginated envelope. |
 | `GET /api/health` | Remains unauthenticated for readiness probes, but returns only `{"status": "ok"}` or `{"status": "degraded"}` with the corresponding 200/503 status. |
 | Unexpected errors | Return a generic 500 response with a correlation ID. Diagnostic stack details stay in server logs; expected validation and authorization errors retain their existing status and safe message. |
 
 ### Last-administrator invariant and transaction boundaries
 
-The user-update path revalidates the actor after serializing the mutation, locks active administrator rows on databases that support row locks, and checks the proposed state before committing. This complements the existing single-application-replica deployment constraint and prevents concurrent updates in the supported deployment model from removing every active administrator.
+The user-update and user-deletion paths revalidate the actor after serializing the mutation, lock active administrator rows on databases that support row locks, and check the proposed state before committing. This complements the existing single-application-replica deployment constraint and prevents concurrent changes in the supported deployment model from removing every active administrator.
 
 User, integration, intelligence, settings, investigation, finding, and other covered request mutations stage audit entries in the same SQLAlchemy transaction. Password hashes, credentials, tokens, and secret-bearing keys are redacted recursively. Password, role, and active-state changes revoke existing sessions through the session version. Existing tokens that lack the new claim require the user to sign in again after migration.
 
 ### Password/session invalidation
 
-The `users.session_version` field is added by schema migration 3 and included as the `sv` claim in issued JWTs. Authentication rejects missing or stale versions and continues to authorize against the current database user. Updating a user's password, role, or active status increments the version.
+The `users.session_version` field is added by schema migration 3 and included as the `sv` claim in issued JWTs. Authentication rejects missing or stale versions and continues to authorize against the current database user. Updating a user's password, role, or active status increments the version. Accounts created by administrators receive a fresh nonzero version, which prevents old tokens from becoming valid if a deleted username is later reused.
 
 The browser refreshes `/api/auth/me` on window focus, and existing 401 handling clears revoked sessions. Passwords and credential material are not stored in browser session state.
 

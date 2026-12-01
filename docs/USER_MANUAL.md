@@ -268,7 +268,7 @@ Collect inventory, change, identity and finding evidence, then create an investi
 
 **Administration → system** shows API/database state, worker and scheduler heartbeats, integration health, job/webhook counts and pipeline statistics. `/api/health` also checks worker readiness. Collection starts asynchronous work; healthy worker and scheduler heartbeats are needed for scheduled operations. **Lifecycle sweep** updates old unseen assets according to the inactivity threshold; it does not rescan them.
 
-Administrators create and edit users on **Administration → users**. Use a username of 3–64 allowed characters and a password of at least 12 characters. Choose the least powerful role that supports the person's work. Expand **Edit access** to change a role, activate/deactivate an account, or set a temporary password. These changes revoke that user's active sessions. You cannot disable or demote yourself, or remove the last active administrator.
+Administrators create and edit users on **Administration → users**. Use a username of 3–64 allowed characters and a password of at least 12 characters. Choose the least powerful role that supports the person's work. Expand **Edit access** to change a role, activate/deactivate an account, or set a temporary password. These changes revoke that user's active sessions. Use **Delete** to permanently remove an account; deletion is audited, revokes access, and cannot target your own account or remove the last active administrator. Historical audit entries are retained.
 
 **Administration → audit** records actions such as sign-in, imports/collections, triage, identity decisions, investigation validation, users and reports. It starts with few rows on a new database and grows as you perform operational tasks.
 
