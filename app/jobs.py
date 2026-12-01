@@ -55,7 +55,7 @@ def claim(db):
 
 def execute(db,job):
     from . import collector, notifications, retention
-    from .engines import intel, state
+    from .engines import intel, risk, state
     try:
         if job.kind=='collection':
             run=collector.run_collection(db,job.source_id,trigger='background',user=job.requested_by)
@@ -65,6 +65,9 @@ def execute(db,job):
             result={'lifecycle':state.lifecycle_sweep(db,settings.inactive_after_hours),'retention':retention.archive(db)}
         elif job.kind=='webhooks':result=notifications.dispatch(db)
         elif job.kind=='kev':result=intel.sync_kev(db)
+        elif job.kind=='epss':
+            result=intel.sync_epss(db,commit=False)
+            risk.reassess_all(db,force=True,commit=False)
         else:raise ValueError('Unknown job kind')
         job.status='completed';job.result=result;job.active_key=None;job.finished_at=now();job.error=None
     except Exception as exc:

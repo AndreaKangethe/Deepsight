@@ -214,13 +214,23 @@ Do not merge based on IP alone when addresses may have been reused. A confirmed 
 
 ### Models
 
-**Intelligence → models** explains the active identity, anomaly and contextual-risk models, their training data, versions, metrics and inference/error counts. Contextual risk is a rule-weighted heuristic. Model measurements on synthetic or analyst-labeled data describe those data; they are not a guarantee of field accuracy.
+**Intelligence → models** explains the identity, anomaly, contextual-risk and experimental KEV-association models, their training data, versions, metrics and inference/error counts. Contextual risk is a rule-weighted heuristic. Model measurements on synthetic or analyst-labeled data describe those data; they are not a guarantee of field accuracy.
 
 An administrator can choose **Retrain anomaly model on platform data**. The active version changes when retraining succeeds. Collect or import enough baseline history first so collected platform vectors participate; retraining on an empty database only uses bootstrap training data. Do not train only on one unusual event and assume the result is reliable.
 
+An administrator can choose **Train KEV association candidate** after importing enough enriched NVD records. It requires a chronological holdout with both KEV and non-KEV labels, reports performance against a CVSS-only baseline, and does not change contextual risk. Its raw per-CVE output is not calibrated and is not an exploitation probability.
+
 ### Catalog
 
-**Intelligence → catalog** lists CVEs, CVSS, KEV, exploit information and affected findings. The bundled catalog is a snapshot. **Sync CISA KEV** needs internet access and the remote service to be available. Stored catalog evidence remains available without calling CISA. Administrators can also import NVD and EPSS information through the API, described below.
+**Intelligence → catalog** lists CVEs, CVSS, KEV, exploit information and affected findings. The bundled catalog is a snapshot. **Sync CISA KEV** and **Sync FIRST EPSS** need internet access and the remote services to be available. EPSS sync downloads the current public feed but stores scores only for CVEs already in the local catalog. Stored catalog evidence remains available without calling the sources. Administrators can also import NVD and EPSS information through the API, described below.
+
+An administrator can enable `ASIVM_EPSS_AUTO_SYNC=true` for a daily background EPSS update. Automatic sync is off by default. EPSS is an external model estimate, not evidence that a CVE is being exploited.
+
+### Coverage and Effectiveness
+
+**Analyze → Coverage** shows assets declared in a CMDB but not observed, observed assets missing from the CMDB, assets without an owner, and candidate attack paths through recorded dependencies. A candidate path is not a validated network route or exploit chain.
+
+**Analyze → Effectiveness** summarizes evaluation results, duplicate reduction, investigation duration and remediation metrics. These are database-derived measures; the small synthetic evaluation cohorts do not establish production accuracy or time saved.
 
 ## 10. Investigations: keep a case record
 
@@ -246,21 +256,37 @@ Without `ANTHROPIC_API_KEY`, the built-in **evidence** mode works locally with s
 
 ## 12. Reports and Global search
 
-**Reports** provides Infrastructure inventory, Asset identity reconciliation, Vulnerability assessment, Contextual risk summary, Infrastructure changes, Anomaly investigation, Security posture overview and Investigation findings. Choose **HTML** to read/share a formatted report, **CSV** for a spreadsheet, or **JSON** for structured data. Each export states scope, sources and limitations; it is generated from current stored evidence.
+**Reports** provides Infrastructure inventory, Asset identity reconciliation, Vulnerability assessment, Contextual risk summary, Infrastructure changes, Anomaly investigation, Security posture overview and Investigation findings. Filter report names, then choose **HTML** to read/share a formatted report, **CSV** for a spreadsheet, or **JSON** for structured data. Each export states scope, sources and limitations; it is generated from current stored evidence.
 
 Collect inventory, change, identity and finding evidence, then create an investigation before exporting all report categories. An empty investigation report before you create a case is expected.
 
-**Global search** searches asset names/identifiers, findings and investigation titles. Enter an existing asset name, CVE or investigation title, then follow the result. A search with no matching evidence should say no matches; it should not invent records.
+**Global search** searches asset names/identifiers, findings, investigation titles, vulnerability records, integration names/types and report titles. Enter a hostname, IP address, CVE or report name, then follow a grouped result. Results are limited to 50 per category. A search with no matching evidence should say no matches; it should not invent records.
 
 ## 13. Administration and advanced operations
 
 ### System, users and audit
 
-**Administration → system** shows API/database state, integrations, pipeline statistics and the scheduler heartbeat when your role permits it. `/api/health` also checks worker readiness. Collection starts asynchronous work; healthy worker and scheduler heartbeats are needed for scheduled operations. **Lifecycle sweep** updates old unseen assets according to the inactivity threshold; it does not rescan them.
+**Administration → system** shows API/database state, worker and scheduler heartbeats, integration health, job/webhook counts and pipeline statistics. `/api/health` also checks worker readiness. Collection starts asynchronous work; healthy worker and scheduler heartbeats are needed for scheduled operations. **Lifecycle sweep** updates old unseen assets according to the inactivity threshold; it does not rescan them.
 
-Administrators create users on **Administration → users**. Use a username of 3–64 allowed characters and a password of at least 12 characters. Choose the least powerful role that supports the person's work. User role/password/active-status changes are available through `PATCH /api/users/{id}`.
+Administrators create and edit users on **Administration → users**. Use a username of 3–64 allowed characters and a password of at least 12 characters. Choose the least powerful role that supports the person's work. Expand **Edit access** to change a role, activate/deactivate an account, or set a temporary password. These changes revoke that user's active sessions. You cannot disable or demote yourself, or remove the last active administrator.
 
 **Administration → audit** records actions such as sign-in, imports/collections, triage, identity decisions, investigation validation, users and reports. It starts with few rows on a new database and grows as you perform operational tasks.
+
+### Operations, scheduler and settings
+
+**Administration → operations** lists recent durable background jobs, their state, attempt count and timestamps. Failed job details are redacted; use the job ID and time to find the corresponding server log. An administrator may retry a failed job after confirming it may run a collection or contact an external service. A retry is rejected if the job is not failed or equivalent work is already active.
+
+**Administration → settings** lets an administrator adjust the assessment freshness threshold and pause/resume the scheduler. Pausing stops new automatic collection, maintenance, threat-feed and webhook-dispatch jobs from being enqueued; it does not cancel queued work or stop the worker. If the scheduler is disabled in deployment configuration, it cannot be enabled in the UI. Other settings are displayed read-only because they are controlled by environment variables and may require a restart.
+
+### Integrations and webhook delivery
+
+The **Integrations** page summarizes healthy, errored, queued and disabled sources. Select a source to inspect its latest run history; error details are sanitized and do not expose credentials or raw exception text.
+
+**Administration → webhooks** lists recent outbound deliveries and lets an administrator dispatch due events or retry a failed delivery. Retrying sends the same event again to the configured external destination, so the UI asks for confirmation. Delivered events cannot be replayed here. The outbox deduplicates events and applies bounded automatic retries.
+
+### Loading, errors and empty results
+
+Pages show a loading skeleton while their data is fetched, a specific error with a retry action when loading fails, and an empty-state explanation when there is no data or no search match. An empty table is not evidence that the underlying scan was clean.
 
 ### API-only functions
 
@@ -273,10 +299,12 @@ Open `/api/docs` on your deployment for exact request schemas. For an authentica
 | Reassess/rematch | `POST /api/system/reassess`, `POST /api/intelligence/rematch`; use after context/catalog changes if needed. Requires admin. It recalculates from evidence; it does not scan. |
 | NVD CVE enrichment | `POST /api/intelligence/nvd/{cve}` needs network access. `POST /api/intelligence/nvd-import` accepts a valid NVD JSON response locally, then rematches findings. Requires admin. |
 | EPSS | `POST /api/intelligence/epss` with a list of `{cve, epss, date}` records, scores 0–1 and a valid date not in the future. Requires admin. It is a prediction from imported data, not exploitation confirmation. |
-| Assessment freshness threshold | `GET/PUT /api/settings/assessment-age`; supply `hours` for updates. Requires admin to change. It alters freshness interpretation, not observation timestamps. |
-| Jobs | `GET /api/jobs` after collection/maintenance; shows queued/running/completed/failed durable work and errors. Requires admin. |
+| EPSS feed sync | `POST /api/intelligence/epss-sync` downloads the current FIRST daily CSV and updates CVEs present in the local catalog. Set `ASIVM_EPSS_AUTO_SYNC=true` to schedule daily sync. Requires internet access and admin for manual sync. |
+| Assessment freshness threshold | `GET/PUT /api/settings/assessment-age`; the web UI also manages this value. It alters freshness interpretation, not observation timestamps. |
+| Scheduler pause | `GET /api/system/settings` and `PUT /api/system/scheduler`; administrator only. Deployment configuration must enable the scheduler before it can be paused/resumed in the UI. |
+| Job retry | `GET /api/jobs` and `POST /api/jobs/{id}/retry`; the UI exposes retry for failed jobs only and rejects duplicate active work. Requires admin. |
 | Metrics | `GET /api/metrics` returns Prometheus text to any signed-in user. `/api/health` is the readiness check and returns 503 if degraded. |
-| Outbound notifications | Add an `outbound_webhook` integration with your HTTP(S) receiver URL before importing a **new critical or KEV finding**. New eligible evidence queues a delivery; `POST /api/webhooks/dispatch` attempts pending deliveries and `GET /api/webhooks/deliveries` shows status. Requires admin. **Test** validates the destination URL and sends no event. Repeated evidence is deduplicated; failed deliveries retry with a bound. A real receiver or local lab endpoint must exist. |
+| Outbound notifications | Add an `outbound_webhook` integration with your HTTP(S) receiver URL before importing a **new critical or KEV finding**. New eligible evidence queues a delivery; the admin UI can dispatch due events and retry failed ones. The endpoints are `POST /api/webhooks/dispatch`, `GET /api/webhooks/deliveries` and `POST /api/webhooks/deliveries/{id}/retry`. Requires admin. **Test** validates the destination URL and sends no event. Repeated evidence is deduplicated; failed deliveries retry with a bound. A real receiver or local lab endpoint must exist. |
 
 ### Deployment notes
 

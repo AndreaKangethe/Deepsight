@@ -6,6 +6,7 @@ from typing import Literal, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import func, or_, text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from . import assistant as assistant_mod
@@ -540,11 +541,13 @@ def get_vuln(cve: str, db: Session = Depends(get_db), _: User = Depends(current_
 @router.get("/intelligence")
 def intelligence(db: Session = Depends(get_db), _: User = Depends(current_user)):
     last = db.get(Setting, "kev_sync")
+    epss_last = db.get(Setting, "epss_sync")
     return {"models": ml.model_status(db),
             "catalog": {"vulnerabilities": db.query(Vulnerability).count(),
                         "kev": db.query(Vulnerability).filter(Vulnerability.kev.is_(True)).count(),
                         "unenriched": db.query(Vulnerability).filter(Vulnerability.enriched.is_(False)).count(),
-                        "last_kev_sync": last.value if last else None},
+                        "last_kev_sync": last.value if last else None,
+                        "last_epss_sync": epss_last.value if epss_last else None},
             "anomalies": {"new": db.query(Anomaly).filter(Anomaly.status == "new").count(),
                           "true_positive": db.query(Anomaly).filter(Anomaly.status == "true_positive").count(),
                           "false_positive": db.query(Anomaly).filter(Anomaly.status == "false_positive").count()},
@@ -650,6 +653,24 @@ def ml_models(db: Session = Depends(get_db), _: User = Depends(current_user)):
 @router.post("/ml/retrain/anomaly")
 def retrain_anomaly(u: User = Depends(require(*ADMIN))):
     return ml.retrain_anomaly()
+
+
+@router.post("/ml/retrain/kev-association")
+def retrain_kev_association(request: Request, db: Session = Depends(get_db),
+                            u: User = Depends(require(*ADMIN))):
+    result = ml.retrain_kev_association()
+    audit(db, u, "ml.retrain_kev_association", "", result, request)
+    db.commit()
+    return result
+
+
+@router.get("/ml/kev-association/{cve}")
+def kev_association_prediction(cve: str, db: Session = Depends(get_db),
+                               _: User = Depends(current_user)):
+    vulnerability = db.get(Vulnerability, cve.upper())
+    if not vulnerability:
+        raise HTTPException(404, "not in catalog")
+    return {"cve": vulnerability.cve_id, **ml.predict_kev_association(vulnerability)}
 
 
 @router.get("/changes")
@@ -1056,12 +1077,21 @@ def system_status(request: Request, db: Session = Depends(get_db), _: User = Dep
     ok = sum(1 for r in runs if r.status == "ok")
     by_status = dict(db.query(Observation.status, func.count(Observation.id)).group_by(Observation.status).all())
     sched = db.get(Setting, "scheduler_heartbeat")
+    from .models import BackgroundJob, WebhookDelivery
+    job_counts = dict(db.query(BackgroundJob.status, func.count(BackgroundJob.id)).group_by(BackgroundJob.status).all())
+    webhook_counts = dict(db.query(WebhookDelivery.status, func.count(WebhookDelivery.id)).group_by(WebhookDelivery.status).all())
+    worker_heartbeat = db.get(Setting, "worker_heartbeat")
+    scheduler_paused = db.get(Setting, "scheduler_paused")
+    from .observability import health as runtime_health
     return {"api": "ok", "database": "ok", "database_engine": "postgresql" if "postgres" in settings.database_url else "sqlite",
             "collection_success_rate_24h": round(ok / len(runs), 3) if runs else None, "collections_24h": len(runs),
             "observations_by_status": by_status, "failed_observations": by_status.get("failed", 0),
             "processing_latency_ms": {"p50": pct(0.5), "p95": pct(0.95), "samples": len(lat)},
             "model_errors": sum(m["errors"] or 0 for m in ml.model_status(db)),
             "scheduler_heartbeat": sched.value if sched else None, "assistant_mode": "llm" if settings.anthropic_api_key else "evidence",
+            "scheduler_paused": bool(scheduler_paused and scheduler_paused.value),
+            "worker_heartbeat": worker_heartbeat.value if worker_heartbeat else None,
+            "job_counts": job_counts, "webhook_counts": webhook_counts, "runtime_health": runtime_health(db),
             "integrations": {"total": db.query(Source).count(),
                              "unhealthy": db.query(Source).filter(Source.enabled.is_(True), Source.status == "error").count()},
             "ephemeral_secret_key": settings.ephemeral_secret}
@@ -1108,6 +1138,44 @@ def set_assessment_age(body: FreshnessSetting, request: Request, db: Session = D
     return {"hours": body.hours}
 
 
+class SchedulerPauseIn(BaseModel):
+    paused: bool
+
+
+@router.get("/system/settings")
+def system_settings(db: Session = Depends(get_db), _: User = Depends(require(*ADMIN))):
+    from .freshness import age_threshold
+    row = db.get(Setting, "scheduler_paused")
+    return {
+        "editable": {"assessment_age_hours": age_threshold(db), "scheduler_paused": bool(row and row.value)},
+        "environment_managed": {
+            "worker_enabled": settings.worker_enabled,
+            "scheduler_enabled": settings.scheduler_enabled,
+            "inactive_after_hours": settings.inactive_after_hours,
+            "raw_retention_days": settings.raw_retention_days,
+            "kev_auto_sync": settings.kev_auto_sync,
+            "epss_auto_sync": settings.epss_auto_sync,
+            "allow_tcp_discovery": settings.allow_tcp_discovery,
+            "database_engine": "postgresql" if "postgres" in settings.database_url else "sqlite",
+        },
+    }
+
+
+@router.put("/system/scheduler")
+def set_scheduler_paused(body: SchedulerPauseIn, request: Request, db: Session = Depends(get_db),
+                         u: User = Depends(require(*ADMIN))):
+    if not settings.scheduler_enabled:
+        raise HTTPException(409, "scheduler is disabled by deployment configuration")
+    row = db.get(Setting, "scheduler_paused")
+    if row:
+        row.value = body.paused
+    else:
+        db.add(Setting(key="scheduler_paused", value=body.paused))
+    audit(db, u, "system.scheduler", detail={"paused": body.paused}, request=request)
+    db.commit()
+    return {"paused": body.paused}
+
+
 @router.get("/work-queue")
 def work_queue(q: str = "", owner: str = "", state: str = "", limit: int = Query(100, ge=1, le=200), offset: int = Query(0, ge=0), db: Session = Depends(get_db), _: User = Depends(current_user)):
     from .workqueue import queue
@@ -1117,7 +1185,30 @@ def work_queue(q: str = "", owner: str = "", state: str = "", limit: int = Query
 @router.get("/search")
 def global_search(q: str = Query(min_length=1, max_length=256), db: Session = Depends(get_db), _: User = Depends(current_user)):
     from .workqueue import search
-    return search(db, q)
+    result = search(db, q)
+    term = q.strip()
+    if not term:
+        raise HTTPException(422, "search query must contain non-whitespace characters")
+    pattern = "%" + term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+    result["vulnerabilities"] = [
+        {"cve": v.cve_id, "severity": v.severity, "cvss": v.cvss, "kev": v.kev,
+         "description": (v.description or "")[:240]}
+        for v in db.query(Vulnerability).filter(or_(
+            Vulnerability.cve_id.ilike(pattern, escape="\\"),
+            Vulnerability.description.ilike(pattern, escape="\\"),
+        )).order_by(Vulnerability.cve_id).limit(50)
+    ]
+    result["integrations"] = [
+        {"id": s.id, "name": s.name, "kind": s.kind, "status": s.status, "enabled": s.enabled}
+        for s in db.query(Source).filter(or_(
+            Source.name.ilike(pattern, escape="\\"),
+            Source.kind.ilike(pattern, escape="\\"),
+            Source.category.ilike(pattern, escape="\\"),
+        )).order_by(Source.name).limit(50)
+    ]
+    result["reports"] = [{"kind": kind, "title": title} for kind, title in services.REPORTS.items()
+                         if term.casefold() in f"{kind} {title}".casefold()][:50]
+    return result
 
 
 class SavedFilterIn(BaseModel):
@@ -1217,6 +1308,21 @@ def import_epss(body: list[EPSSRecord], request: Request, db: Session = Depends(
     return result
 
 
+@router.post("/intelligence/epss-sync")
+def epss_sync(request: Request, db: Session = Depends(get_db), u: User = Depends(require(*ADMIN))):
+    try:
+        result = intel.sync_epss(db, commit=False)
+    except Exception:
+        import logging
+        logging.getLogger("asivm.api").exception("EPSS synchronization failed")
+        db.rollback()
+        raise HTTPException(502, "EPSS synchronization failed; check server logs.")
+    risk.reassess_all(db, force=True, commit=False)
+    audit(db, u, "intel.epss_sync", "", result, request)
+    db.commit()
+    return result
+
+
 @router.post("/intelligence/nvd-import")
 def nvd_import(body: dict, request: Request, db: Session = Depends(get_db), u: User = Depends(require(*ADMIN))):
     result = intel.import_nvd_json(db, body, commit=False)
@@ -1252,17 +1358,74 @@ def dispatch_webhooks(request: Request, db: Session = Depends(get_db), u: User =
 @router.get("/webhooks/deliveries")
 def webhook_deliveries(db: Session = Depends(get_db), _: User = Depends(require(*ADMIN))):
     from .models import WebhookDelivery
-    return [{"id":r.id,"event_key":r.event_key,"status":r.status,"attempts":r.attempts,
-             "error":"Delivery failed; check server logs." if r.error else None}
-            for r in db.query(WebhookDelivery).order_by(WebhookDelivery.id.desc()).limit(100)]
+    rows = db.query(WebhookDelivery).order_by(WebhookDelivery.id.desc()).limit(100).all()
+    source_ids = {row.source_id for row in rows if row.source_id}
+    sources = {source.id: source.name for source in db.query(Source).filter(Source.id.in_(source_ids)).all()} if source_ids else {}
+    return [{"id": row.id, "event_key": row.event_key, "source_id": row.source_id,
+             "source_name": sources.get(row.source_id, "Removed integration"),
+             "status": row.status, "attempts": row.attempts, "next_attempt": iso(row.next_attempt),
+             "delivered_at": iso(row.delivered_at),
+             "error": "Delivery failed; check server logs." if row.error else None}
+            for row in rows]
+
+
+@router.post("/webhooks/deliveries/{delivery_id}/retry")
+def retry_webhook_delivery(delivery_id: int, request: Request, db: Session = Depends(get_db),
+                           u: User = Depends(require(*ADMIN))):
+    from .models import WebhookDelivery
+    row = db.get(WebhookDelivery, delivery_id)
+    if not row:
+        raise HTTPException(404, "webhook delivery not found")
+    if row.status != "failed":
+        raise HTTPException(409, "only failed webhook deliveries can be retried")
+    row.status = "pending"
+    row.attempts = 0
+    row.next_attempt = now()
+    row.error = None
+    audit(db, u, "webhook.retry", f"delivery:{row.id}", {}, request)
+    db.commit()
+    return {"id": row.id, "status": row.status}
 
 
 @router.get("/jobs")
 def background_jobs(db: Session = Depends(get_db), _: User = Depends(require(*ADMIN))):
     from .models import BackgroundJob
-    return [{"id":j.id,"kind":j.kind,"status":j.status,"attempts":j.attempts,"heartbeat":iso(j.heartbeat),
-             "error":"Job failed; check server logs." if j.error else None}
+    return [{"id": j.id, "kind": j.kind, "source_id": j.source_id, "requested_by": j.requested_by,
+             "status": j.status, "attempts": j.attempts, "created_at": iso(j.created_at),
+             "available_at": iso(j.available_at), "heartbeat": iso(j.heartbeat), "finished_at": iso(j.finished_at),
+             "error": "Job failed; check server logs." if j.error else None}
             for j in db.query(BackgroundJob).order_by(BackgroundJob.id.desc()).limit(100)]
+
+
+@router.post("/jobs/{job_id}/retry")
+def retry_background_job(job_id: int, request: Request, db: Session = Depends(get_db),
+                         u: User = Depends(require(*ADMIN))):
+    from .models import BackgroundJob
+    job = db.get(BackgroundJob, job_id)
+    if not job:
+        raise HTTPException(404, "job not found")
+    if job.status != "failed":
+        raise HTTPException(409, "only failed jobs can be retried")
+    active_key = f"{job.kind}:{job.source_id or 0}"
+    with db.begin_nested():
+        if db.query(BackgroundJob).filter(BackgroundJob.active_key == active_key,
+                                          BackgroundJob.id != job.id).first():
+            raise HTTPException(409, "an active job already exists for this work")
+        job.status = "queued"
+        job.active_key = active_key
+        job.attempts = 0
+        job.requested_by = u.username
+        job.available_at = now()
+        job.heartbeat = None
+        job.finished_at = None
+        job.error = None
+        try:
+            db.flush()
+        except IntegrityError:
+            raise HTTPException(409, "an active job already exists for this work") from None
+    audit(db, u, "job.retry", f"job:{job.id}", {"kind": job.kind}, request)
+    db.commit()
+    return {"id": job.id, "status": job.status}
 
 
 @router.get("/metrics", response_class=Response)

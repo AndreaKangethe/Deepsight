@@ -83,6 +83,7 @@ Set these in `.env` (Docker) or the environment. All are optional; `.env.example
 | `ASIVM_INACTIVE_AFTER_HOURS` | `48` | Unseen assets become inactive after this long |
 | `ASIVM_ANOMALY_THRESHOLD` | derived from the model | Override the anomaly decision threshold |
 | `ASIVM_KEV_AUTO_SYNC` | `false` | Daily CISA KEV synchronization; needs internet |
+| `ASIVM_EPSS_AUTO_SYNC` | `false` | Daily FIRST EPSS feed synchronization; needs internet |
 | `ANTHROPIC_API_KEY`, `ASIVM_ASSISTANT_MODEL` | unset | Optional LLM assistant mode; evidence mode works without a key |
 | `ASIVM_RATE_LIMIT_PER_MIN`, `ASIVM_LOGIN_RATE_LIMIT_PER_MIN` | `600`, `10` | Request limits |
 | `ASIVM_TOKEN_TTL_MINUTES` | `480` | Session lifetime |

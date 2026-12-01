@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- Added administrator workflows for editing user roles/active state/passwords, monitoring and retrying failed jobs/webhook deliveries, viewing integration health, changing assessment freshness, and pausing/resuming the scheduler.
+- Expanded global search to vulnerability catalog entries, integrations and reports; added report filtering and consistent loading, error and empty states.
+- Added persistent NVD model features (CVSS vector, CWE, vendor and modified time) and an experimental time-split KEV-association
+  model with CVSS-only baseline metrics and per-CVE explanations. It remains advisory and does not alter contextual risk scores.
+- Added catalog-scoped FIRST EPSS daily-feed synchronization, opt-in scheduling and an administrator action in Intelligence.
+- Added Coverage and Effectiveness pages backed by the existing reconciliation, attack-path and model-effectiveness APIs.
+
 ## Development policy update — 1 December 2026
 
 - Opened every DEEPSIGHT area to intentional improvement, including the web interface, Administration, authentication, sessions,

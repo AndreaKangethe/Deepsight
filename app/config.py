@@ -56,6 +56,7 @@ class Settings:
         self.rate_limit_per_min = _num("ASIVM_RATE_LIMIT_PER_MIN", 600)
         self.login_rate_limit_per_min = _num("ASIVM_LOGIN_RATE_LIMIT_PER_MIN", 10)
         self.kev_auto_sync = _bool(os.getenv("ASIVM_KEV_AUTO_SYNC"), False)
+        self.epss_auto_sync = _bool(os.getenv("ASIVM_EPSS_AUTO_SYNC"), False)
         self.allow_tcp_discovery = _bool(os.getenv("ASIVM_ALLOW_TCP_DISCOVERY"), True)
         self.max_body_bytes = _num("ASIVM_MAX_BODY_BYTES", 25 * 1024 * 1024)
 

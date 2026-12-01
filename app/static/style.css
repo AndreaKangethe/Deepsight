@@ -306,6 +306,10 @@ pre.json{background:#080b10;border:1px solid var(--line);padding:12px 14px;borde
 .admin-user-form label{flex:1 1 190px}
 .admin-detail summary{cursor:pointer;color:var(--acc2);font-size:12px;white-space:nowrap}
 .admin-detail pre{max-width:min(65vw,520px);max-height:240px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;color:var(--tx2);font:11px/1.5 var(--mono)}
+.admin-user-edit summary{cursor:pointer;color:var(--acc2);font-size:12px;white-space:nowrap}
+.admin-user-edit form{min-width:min(76vw,520px);padding:10px 0}
+.admin-user-form .admin-active{display:flex;align-items:center;gap:8px}
+.admin-user-form .admin-active input{width:auto}
 .tw:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
 .admin-pagination>div{gap:8px}
 @media(max-width:560px){.admin-filter label,.admin-user-form label{flex:1 1 100%;min-width:0}.admin-detail pre{max-width:70vw}.admin-pagination{align-items:flex-start}.admin-pagination>div{width:100%;justify-content:space-between}}

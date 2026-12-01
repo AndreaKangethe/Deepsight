@@ -11,6 +11,17 @@ def upgrade(engine):
     if "session_version" not in columns:
         with engine.begin() as conn:
             conn.execute(text("ALTER TABLE users ADD COLUMN session_version INTEGER NOT NULL DEFAULT 0"))
+    vulnerability_columns = {column["name"] for column in inspect(engine).get_columns("vulnerabilities")}
+    additions = {
+        "cvss_vector": "VARCHAR(256)",
+        "cwe_ids": "JSON",
+        "vendor_names": "JSON",
+        "nvd_modified": "DATETIME",
+    }
+    with engine.begin() as conn:
+        for name, column_type in additions.items():
+            if name not in vulnerability_columns:
+                conn.execute(text(f"ALTER TABLE vulnerabilities ADD COLUMN {name} {column_type}"))
     with Session(engine) as db:
         if not db.get(SchemaVersion,1):
             db.add(SchemaVersion(version=1,description='Legacy DEEPSIGHT schema registered without rewriting data'))
@@ -25,4 +36,7 @@ def upgrade(engine):
             db.commit()
         if not db.get(SchemaVersion, 3):
             db.add(SchemaVersion(version=3, description="DEEPSIGHT 1.1.2: revocable user sessions"))
+            db.commit()
+        if not db.get(SchemaVersion, 4):
+            db.add(SchemaVersion(version=4, description="DEEPSIGHT: persist NVD features for KEV model evaluation"))
             db.commit()

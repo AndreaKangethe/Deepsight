@@ -5,7 +5,7 @@ import threading
 import time
 
 import pytest
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.orm import Session
 from app.config import settings
 from app.db import SessionLocal, Base
@@ -69,14 +69,24 @@ def test_existing_database_migration_preserves_rows_and_adds_blocks(tmp_path):
     e=create_engine('sqlite:///'+str(tmp_path/'legacy.db'))
     # Legacy tables have the same columns; newer tables start absent.
     for name in ('assets','asset_identifiers'):Base.metadata.tables[name].create(e)
+    with e.begin() as conn:
+        conn.execute(text("""CREATE TABLE vulnerabilities (
+            cve_id VARCHAR(32) PRIMARY KEY, description TEXT, cvss FLOAT, severity VARCHAR(16),
+            published DATETIME, affected JSON, kev BOOLEAN, kev_added VARCHAR(16),
+            exploit_available BOOLEAN, techniques JSON, "references" JSON, remediation TEXT,
+            source VARCHAR(32), enriched BOOLEAN, updated_at DATETIME
+        )"""))
     with Session(e) as db:
         a=Asset(name='legacy-device');db.add(a);db.flush()
         db.add(AssetIdentifier(asset_id=a.id,kind='hostname',value='legacy-device.old.example'));db.commit();aid=a.id
     upgrade(e);upgrade(e)
     with Session(e) as db:
         assert db.query(Asset).one().name=='legacy-device'
-        assert db.query(AssetIdentifier).count()==1 and db.query(SchemaVersion).count()==3
+        assert db.query(AssetIdentifier).count()==1 and db.query(SchemaVersion).count()==4
         assert find_candidates(db,{'hostname':['legacy-device.new.example']})=={aid}
+    assert {"cvss_vector", "cwe_ids", "vendor_names", "nvd_modified"} <= {
+        column["name"] for column in inspect(e).get_columns("vulnerabilities")
+    }
 
 
 def test_limiter_evicts_and_bad_encryption_key_is_distinct(monkeypatch):
