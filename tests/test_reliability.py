@@ -13,7 +13,7 @@ from app.main import init_db
 from app.models import Asset, AssetIdentifier, BackgroundJob, CollectionRun, IdentityBlock, Observation, Setting, Source, SchemaVersion
 from app import collector, jobs, retention
 from app.engines.identity import find_candidates
-from app.migrations import upgrade
+from app.migrations import _vulnerability_column_additions, upgrade
 from app.observability import health, prometheus
 from app.security import RateLimiter, SecretDecryptionError, decrypt_secrets, encrypt_secrets
 
@@ -87,6 +87,11 @@ def test_existing_database_migration_preserves_rows_and_adds_blocks(tmp_path):
     assert {"cvss_vector", "cwe_ids", "vendor_names", "nvd_modified"} <= {
         column["name"] for column in inspect(e).get_columns("vulnerabilities")
     }
+
+
+def test_nvd_timestamp_migration_type_matches_database_dialect():
+    assert _vulnerability_column_additions("sqlite")["nvd_modified"] == "DATETIME"
+    assert _vulnerability_column_additions("postgresql")["nvd_modified"] == "TIMESTAMP"
 
 
 def test_limiter_evicts_and_bad_encryption_key_is_distinct(monkeypatch):
