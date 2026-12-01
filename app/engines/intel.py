@@ -1,17 +1,24 @@
 """Security Intelligence: vulnerability catalog, version matching, KEV/NVD enrichment, findings."""
+import csv
+import gzip
+import io
 import logging
+import math
 import re
 
 import httpx
 from sqlalchemy.orm import Session
 
-from ..models import Asset, Finding, Service, Software, Vulnerability
+from ..models import Asset, Finding, Service, Setting, Software, Vulnerability
 from ..util import now, parse_ts
 
 log = logging.getLogger("asivm.intel")
 
 KEV_URL = "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"
 NVD_URL = "https://services.nvd.nist.gov/rest/json/cves/2.0"
+EPSS_URL = "https://epss.empiricalsecurity.com/epss_scores-current.csv.gz"
+MAX_EPSS_COMPRESSED_BYTES = 100 * 1024 * 1024
+MAX_EPSS_UNCOMPRESSED_BYTES = 250 * 1024 * 1024
 
 # Small SEED catalog so the platform is useful offline. Authoritative data must come from the
 # NVD / CISA KEV synchronisers (or imports); verify seed entries against those sources.
@@ -331,6 +338,101 @@ def sync_kev(db: Session, commit=True):
     return import_kev_json(db, r.json(), commit=commit)
 
 
+def import_epss_csv(db: Session, content: str, commit=True, feed_date=None):
+    metadata, rows = {}, []
+    for line in content.lstrip("\ufeff").splitlines():
+        if line.lstrip().startswith("#"):
+            key, separator, value = line.lstrip()[1:].partition(":")
+            if separator:
+                metadata[key.strip().lower()] = value.strip()
+        elif line.strip():
+            rows.append(line)
+    if not rows:
+        raise ValueError("EPSS CSV contains no data")
+    reader = csv.DictReader(rows)
+    if not reader.fieldnames or not {"cve", "epss"} <= {name.strip().lower() for name in reader.fieldnames}:
+        raise ValueError("EPSS CSV must contain cve and epss columns")
+    known_cves = {row[0] for row in db.query(Vulnerability.cve_id).all()}
+    default_date = feed_date or metadata.get("date") or now().date().isoformat()
+    try:
+        if parse_ts(default_date) is None:
+            raise ValueError
+    except (TypeError, ValueError):
+        raise ValueError("EPSS feed date is invalid") from None
+    imported = feed_records = 0
+    for record in reader:
+        feed_records += 1
+        normalized = {str(key).strip().lower(): value for key, value in record.items() if key}
+        cve = (normalized.get("cve") or "").strip().upper()
+        if not re.fullmatch(r"CVE-\d{4}-\d{4,}", cve):
+            raise ValueError("EPSS CSV contains an invalid CVE identifier")
+        try:
+            score = float(normalized["epss"])
+            percentile = float(normalized["percentile"]) if normalized.get("percentile") else None
+        except (KeyError, TypeError, ValueError):
+            raise ValueError(f"EPSS CSV contains invalid scores for {cve}") from None
+        if not math.isfinite(score) or not 0 <= score <= 1 or (
+                percentile is not None and (not math.isfinite(percentile) or not 0 <= percentile <= 1)):
+            raise ValueError(f"EPSS CSV scores are out of range for {cve}")
+        if cve not in known_cves:
+            continue
+        date = normalized.get("date") or default_date
+        try:
+            parsed_date = parse_ts(date)
+        except (TypeError, ValueError):
+            raise ValueError(f"EPSS CSV contains an invalid date for {cve}") from None
+        if parsed_date is None:
+            raise ValueError(f"EPSS CSV contains an invalid date for {cve}")
+        if parsed_date > now():
+            raise ValueError(f"EPSS CSV contains a future score date for {cve}")
+        value = {"cve": cve, "epss": score, "date": parsed_date.date().isoformat(),
+                 "source": "FIRST EPSS"}
+        if percentile is not None:
+            value["percentile"] = percentile
+        key = "epss:" + cve
+        setting = db.get(Setting, key)
+        if setting:
+            setting.value = value
+        else:
+            db.add(Setting(key=key, value=value))
+        imported += 1
+    if not feed_records:
+        raise ValueError("EPSS CSV contains no score records")
+    sync = {"at": now().isoformat() + "Z", "date": default_date, "imported": imported,
+            "feed_records": feed_records,
+            "source": "FIRST EPSS daily CSV"}
+    row = db.get(Setting, "epss_sync")
+    if row:
+        row.value = sync
+    else:
+        db.add(Setting(key="epss_sync", value=sync))
+    if commit:
+        db.commit()
+    return sync
+
+
+def sync_epss(db: Session, commit=True):
+    compressed = bytearray()
+    with httpx.stream("GET", EPSS_URL, timeout=120, follow_redirects=True) as response:
+        response.raise_for_status()
+        length = response.headers.get("content-length")
+        if length and int(length) > MAX_EPSS_COMPRESSED_BYTES:
+            raise ValueError("EPSS feed exceeds the compressed size limit")
+        for chunk in response.iter_raw():
+            compressed.extend(chunk)
+            if len(compressed) > MAX_EPSS_COMPRESSED_BYTES:
+                raise ValueError("EPSS feed exceeds the compressed size limit")
+    with gzip.GzipFile(fileobj=io.BytesIO(compressed)) as source:
+        payload = source.read(MAX_EPSS_UNCOMPRESSED_BYTES + 1)
+    if len(payload) > MAX_EPSS_UNCOMPRESSED_BYTES:
+        raise ValueError("EPSS feed exceeds the decompressed size limit")
+    try:
+        content = payload.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        raise ValueError("EPSS feed is not valid UTF-8") from None
+    return import_epss_csv(db, content, commit=commit)
+
+
 def import_nvd_json(db: Session, data: dict, commit=True):
     n = 0
     for item in data.get("vulnerabilities", []):
@@ -339,23 +441,55 @@ def import_nvd_json(db: Session, data: dict, commit=True):
         if not cve:
             continue
         desc = next((d["value"] for d in c.get("descriptions", []) if d.get("lang") == "en"), None)
-        cvss = None
+        cvss, cvss_vector = None, None
         for key in ("cvssMetricV31", "cvssMetricV40", "cvssMetricV30", "cvssMetricV2"):
             ms = (c.get("metrics") or {}).get(key)
             if ms:
-                cvss = ms[0].get("cvssData", {}).get("baseScore")
+                cvss_data = ms[0].get("cvssData", {})
+                cvss = cvss_data.get("baseScore")
+                cvss_vector = cvss_data.get("vectorString")
                 break
         v = db.get(Vulnerability, cve)
-        pub = None
+        pub, modified = None, None
         try:
             pub = parse_ts(c.get("published"))
         except Exception:
             pass
+        try:
+            modified = parse_ts(c.get("lastModified"))
+        except Exception:
+            pass
         refs = [r.get("url") for r in c.get("references", [])][:10]
+        cwe_ids = sorted({
+            description.get("value")
+            for weakness in c.get("weaknesses", [])
+            for description in weakness.get("description", [])
+            if isinstance(description.get("value"), str)
+            and re.fullmatch(r"CWE-\d+", description["value"])
+        })
+        vendors = set()
+
+        def collect_vendors(value):
+            if isinstance(value, dict):
+                criteria = value.get("criteria")
+                if isinstance(criteria, str) and criteria.startswith("cpe:2.3:"):
+                    parts = criteria.split(":")
+                    if len(parts) > 3 and parts[3] not in {"*", "-"}:
+                        vendors.add(parts[3].replace("_", " ").lower())
+                for child in value.values():
+                    collect_vendors(child)
+            elif isinstance(value, list):
+                for child in value:
+                    collect_vendors(child)
+
+        collect_vendors(c.get("configurations", []))
         if not v:
             v = Vulnerability(cve_id=cve, affected=[], source="nvd")
             db.add(v)
         v.description, v.cvss, v.severity, v.published, v.references = desc, cvss, _sev(cvss), pub, refs
+        v.cvss_vector, v.cwe_ids, v.vendor_names, v.nvd_modified = (
+            cvss_vector, cwe_ids, sorted(vendors), modified
+        )
         v.enriched = True
         v.source = "nvd"
         v.affected = [{"nvd_config": x} for x in c.get("configurations", [])]

@@ -1,5 +1,7 @@
 # Validation — 19 November 2026
 
+> Historical record for the 19 November interface revision. The current interface includes Coverage and Effectiveness pages; see [QA.md](QA.md) and [IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md) for current behavior and validation.
+
 The application retains its normal Monitor, Analyze and Platform screens, with Effectiveness and Coverage removed. The added Learn section, tutorial dashboard, in-app manual and demonstration controls have been removed. New installations contain no asset data. Collection and file imports use the ordinary Integrations workflow. The manual and operator walkthrough are separate documents.
 
 The normal release contains 82 tests. The full run passed 81 tests; one test still used the retired lab environment-variable name. After correcting that test, all 21 affected IoT, launcher and normal-interface checks passed. All 82 tests passed across these runs. Ruff, compilation and JavaScript syntax checks passed.

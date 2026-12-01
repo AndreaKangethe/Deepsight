@@ -90,13 +90,13 @@ All routes are under `/api` and are documented at `/api/docs`.
 | Auth and users | `/auth/login`, `/auth/me`, `/roles`, `/users` |
 | Assets and evidence | `/assets`, `/observations`, `/identity/decisions`, `/changes`, `/graph`, `/relationships` |
 | Findings and remediation | `/findings`, `/findings/{id}/verify`, `/findings/{id}/what-if`, `/remediation/metrics`, `/work-queue`, `/bulk-triage` |
-| Intelligence | `/vulnerabilities`, `/intelligence`, `/anomalies`, `/risk-assessments`, `/ml/models`, `/ml/evaluate` |
+| Intelligence | `/vulnerabilities`, `/intelligence`, `/intelligence/epss-sync`, `/anomalies`, `/risk-assessments`, `/ml/models`, `/ml/evaluate`, `/ml/kev-association/{cve}` |
 | Investigations and assistant | `/investigations`, `/assistant/query`, `/assistant/suggestions` |
 | Integrations | `/connectors`, `/integrations`, `/integrations/{id}/collect`, `/integrations/{id}/import` |
 | Reports and search | `/overview`, `/reports/{kind}`, `/search`, `/saved-filters` |
 | Operations | `/health`, `/metrics`, `/system/status`, `/jobs`, `/audit`, `/webhooks/*`, `/settings/assessment-age` |
 
-`/effectiveness` and `/coverage/*` remain available as APIs for compatibility. The interface has no dedicated page for them and the standard reports do not include them.
+`/effectiveness` and `/coverage/*` have dedicated Analyze pages. The reports API does not yet include their full datasets. EPSS's automatic daily feed update is opt-in via `ASIVM_EPSS_AUTO_SYNC`.
 
 ## 10. Extending
 

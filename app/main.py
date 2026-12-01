@@ -70,7 +70,7 @@ def ensure_admin():
 
 def scheduler_loop():
     from .jobs import enqueue
-    last_sweep = last_kev = 0.0
+    last_sweep = last_kev = last_epss = 0.0
     while not _stop.is_set():
         try:
             with session_scope() as db:
@@ -78,15 +78,19 @@ def scheduler_loop():
                 if row: row.value = iso(now())
                 else: db.add(Setting(key="scheduler_heartbeat", value=iso(now())))
                 db.commit()
-                for src in db.query(Source).filter(Source.enabled.is_(True), Source.frequency_minutes > 0):
-                    conn = REGISTRY.get(src.kind)
-                    if conn and conn.schedulable and (src.last_attempt is None or now()-src.last_attempt >= timedelta(minutes=src.frequency_minutes)):
-                        enqueue(db, "collection", src.id)
-                enqueue(db, "webhooks")
-                if time.time()-last_sweep > 3600:
-                    enqueue(db, "maintenance");last_sweep=time.time()
-                if settings.kev_auto_sync and time.time()-last_kev > 86400:
-                    enqueue(db, "kev");last_kev=time.time()
+                paused = db.get(Setting, "scheduler_paused")
+                if not (paused and paused.value is True):
+                    for src in db.query(Source).filter(Source.enabled.is_(True), Source.frequency_minutes > 0):
+                        conn = REGISTRY.get(src.kind)
+                        if conn and conn.schedulable and (src.last_attempt is None or now()-src.last_attempt >= timedelta(minutes=src.frequency_minutes)):
+                            enqueue(db, "collection", src.id)
+                    enqueue(db, "webhooks")
+                    if time.time()-last_sweep > 3600:
+                        enqueue(db, "maintenance");last_sweep=time.time()
+                    if settings.kev_auto_sync and time.time()-last_kev > 86400:
+                        enqueue(db, "kev");last_kev=time.time()
+                    if settings.epss_auto_sync and time.time()-last_epss > 86400:
+                        enqueue(db, "epss");last_epss=time.time()
         except Exception:
             log.exception("scheduler tick failed")
         _stop.wait(20)

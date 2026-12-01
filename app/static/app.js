@@ -9,10 +9,10 @@ const S = { token: null, user: null, ai: false, aiBusy: false, hist: [], tab: {}
 try { S.token = sessionStorage.getItem("t"); S.user = JSON.parse(sessionStorage.getItem("u") || "null"); } catch (e) {}
 const NAV = [
   ["Monitor", ["overview", "queue", "assets", "findings", "infrastructure"]],
-  ["Analyze", ["intelligence", "investigations", "reports"]],
+  ["Analyze", ["intelligence", "coverage", "effectiveness", "investigations", "reports"]],
   ["Platform", ["integrations", "search", "admin"]],
 ];
-const NAMES = { admin: "Administration", queue: "Work queue", search: "Global search" };
+const NAMES = { admin: "Administration", queue: "Work queue", search: "Global search", coverage: "Coverage", effectiveness: "Effectiveness" };
 const WRITE = () => ["administrator", "analyst"].includes(S.user?.role);
 const ADMIN = () => S.user?.role === "administrator";
 
@@ -277,7 +277,7 @@ async function ask(q) {
 }
 
 const P = {};
-const loadingHtml = () => `<div class="skel"><i class="h"></i><i></i><i class="b"></i></div>`;
+const loadingHtml = () => `<div class="skel" role="status" aria-label="Loading page"><i class="h"></i><i></i><i class="b"></i></div>`;
 const errState = e => `<div class="page">${callout("xcircle", `<b>Could not load this page.</b><div>${esc(e.message)}</div><div style="margin-top:8px"><button class="btn sm" data-act="retry">${ic("refresh", "sm")}Retry</button></div>`, "err")}</div>`;
 const qs = () => new URLSearchParams((location.hash.split("?")[1] || ""));
 const pageNumber = p => { const n = Number(p.get("page") || 1); return Number.isSafeInteger(n) && n > 0 ? n : 1; };
@@ -298,10 +298,12 @@ async function render() {
   document.title = `${NAMES[page] || page[0].toUpperCase() + page.slice(1)} · DEEPSIGHT`;
   $$(".nav a[data-nav]").forEach(a => { a.classList.toggle("on", a.dataset.nav === page); if (a.dataset.nav === page) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current"); });
   const m = $("#main"), rid = ++S.rid, keep = m.scrollTop;
+  m.setAttribute("aria-busy", "true");
   if (!same || !m.firstChild) m.innerHTML = `<div class="page">${loadingHtml()}</div>`;
   const pg = document.createElement("div"); pg.className = "page";
-  try { await P[page](pg, parts[1]); } catch (e) { if (rid !== S.rid) return; m.replaceChildren(); m.insertAdjacentHTML("beforeend", errState(e)); return; }
+  try { await P[page](pg, parts[1]); } catch (e) { if (rid !== S.rid) return; m.removeAttribute("aria-busy"); m.replaceChildren(); m.insertAdjacentHTML("beforeend", errState(e)); return; }
   if (rid !== S.rid) return;               // a newer navigation superseded this render: discard
+  m.removeAttribute("aria-busy");
   m.replaceChildren(pg); m.scrollTop = same ? keep : 0;
   if (S.ai) aiSuggest();
   if (P[page].after) P[page].after(pg);
@@ -489,7 +491,7 @@ P.infrastructure.after = pg => {
 };
 
 // ---- intelligence
-const MODEL_TITLE = { "entity-resolution": "Entity resolution (identity matching)", "anomaly-detection": "Anomaly detection", "contextual-risk": "Contextual risk scoring" };
+const MODEL_TITLE = { "entity-resolution": "Entity resolution (identity matching)", "anomaly-detection": "Anomaly detection", "contextual-risk": "Contextual risk scoring", "kev-association": "KEV association model (experimental)" };
 P.intelligence = async (m, sub) => {
   sub = sub || "anomalies"; const tabs = ["anomalies", "identity", "models", "catalog"]; let body = "";
   if (sub === "anomalies") {
@@ -507,18 +509,38 @@ P.intelligence = async (m, sub) => {
   }
   if (sub === "models") {
     const d = await api("/ml/models");
-    body = pb(d.active.map(x => `<div class="dcard"><div class="dh"><b>${esc(MODEL_TITLE[x.name] || x.name)}</b>${badge(x.version, "neutral")}${badge("active", "ok")}${x.name === "contextual-risk" ? badge("rule-weighted heuristic", "warn") : badge("machine learning", "predicted")}</div>
+    body = pb(d.active.map(x => `<div class="dcard"><div class="dh"><b>${esc(MODEL_TITLE[x.name] || x.name)}</b>${badge(x.version, "neutral")}${x.name === "kev-association" ? badge(x.metrics?.status === "candidate" ? "evaluated candidate" : "not trained", "warn") : badge("active", "ok")}${x.name === "contextual-risk" ? badge("rule-weighted heuristic", "warn") : x.name === "kev-association" ? badge("advisory; not used in risk", "warn") : badge("machine learning", "predicted")}</div>
       <div class="kv" style="margin-bottom:12px"><div>Training data</div><div>${esc(x.data_origin)}</div><div>Trained</div><div>${x.trained_at ? `${esc(ago(x.trained_at))} <span class="mut">(${ts(String(x.trained_at).slice(0, 19))} UTC)</span>` : "–"}</div><div>Inferences / errors</div><div>${x.inferences ?? "–"} / ${x.errors}</div>${x.threshold != null ? `<div>Decision threshold</div><div>${num(x.threshold, 4)}</div>` : ""}</div>
       <div class="lbl"><span>Evaluation &amp; training metrics</span></div>${metricsGrid(x.metrics)}${x.metrics?.caveat ? callout("alert", esc(x.metrics.caveat), "warn") : ""}</div>`).join("") +
-      `<div class="mut" style="margin:4px 0 12px">Training vectors collected from this platform: <b class="tx2">${d.training_vectors_collected}</b></div>${ADMIN() ? `<button class="btn" data-act="retrain">${ic("refresh", "sm")}Retrain anomaly model on platform data</button>` : ""}`) +
+      `<div class="mut" style="margin:4px 0 12px">Training vectors collected from this platform: <b class="tx2">${d.training_vectors_collected}</b></div>${ADMIN() ? `<button class="btn" data-act="retrain">${ic("refresh", "sm")}Retrain anomaly model on platform data</button> <button class="btn" data-act="retrain-kev">${ic("refresh", "sm")}Train KEV association candidate</button>` : ""}`) +
       `<div class="sect" style="padding:0 16px">Model versions</div>` + table(["Model", "Version", "Trained", "Status", "Data origin", "Key metrics"], (d.history || []).map(h => ({ cells: [esc(MODEL_TITLE[h.name] || h.name), `<span class="mono">${esc(h.version)}</span>`, when(h.trained_at), badge(h.status, h.status === "active" ? "ok" : "neutral"), esc(h.data_origin), `<span class="mut">${esc(Object.entries(h.metrics || {}).filter(([k, v]) => typeof v === "number").slice(0, 4).map(([k, v]) => `${k} ${Number.isInteger(v) ? v : +v.toFixed(3)}`).join(" · "))}</span>`] })), null, { empty: empty("history", "No model runs recorded") });
   }
   if (sub === "catalog") {
-    const [d, i] = await Promise.all([api("/vulnerabilities?size=100"), api("/intelligence")]), ks = i.catalog.last_kev_sync;
-    body = pb(`<div class="pills" style="margin-bottom:10px"><span class="pill">${i.catalog.vulnerabilities} CVEs</span><span class="pill">${i.catalog.kev} known exploited (KEV)</span><span class="pill">Last KEV sync: ${ks ? esc(typeof ks === "string" ? ks : JSON.stringify(ks)) : "never"}</span></div><div class="hint" style="margin:0 0 ${ADMIN() ? 10 : 0}px">Seed catalog is a snapshot — sync KEV for authoritative data.</div>${ADMIN() ? `<button class="btn" data-act="kev">${ic("refresh", "sm")}Sync CISA KEV</button>` : ""}`) +
+    const [d, i] = await Promise.all([api("/vulnerabilities?size=100"), api("/intelligence")]), ks = i.catalog.last_kev_sync, es = i.catalog.last_epss_sync;
+    body = pb(`<div class="pills" style="margin-bottom:10px"><span class="pill">${i.catalog.vulnerabilities} CVEs</span><span class="pill">${i.catalog.kev} known exploited (KEV)</span><span class="pill">Last KEV sync: ${ks ? esc(typeof ks === "string" ? ks : JSON.stringify(ks)) : "never"}</span><span class="pill">Last EPSS sync: ${es ? esc(typeof es === "string" ? es : JSON.stringify(es)) : "never"}</span></div><div class="hint" style="margin:0 0 ${ADMIN() ? 10 : 0}px">Seed catalog is a snapshot — sync CISA KEV and FIRST EPSS for current threat intelligence. EPSS scores are model estimates, not confirmed exploitation.</div>${ADMIN() ? `<button class="btn" data-act="kev">${ic("refresh", "sm")}Sync CISA KEV</button> <button class="btn" data-act="epss">${ic("refresh", "sm")}Sync FIRST EPSS</button>` : ""}`) +
       table(["CVE", "CVSS", "KEV", "Exploit", "Affected", "Description"], d.items.map(v => ({ cells: [`<span class="mono primary">${esc(v.cve)}</span>`, num(v.cvss, 1), v.kev ? '<span class="badge kev">KEV</span>' : "", v.exploit_available ? badge("yes", "warn") : "", v.affected_findings, `<div class="wrap" title="${esc(v.description || "")}">${esc((v.description || "").slice(0, 110))}</div>`] })));
   }
   m.innerHTML = ph("Intelligence", "Machine-learning anomaly detection, identity resolution and vulnerability intelligence.") + `<div class="tabs">${tabs.map(t => `<a href="#/intelligence/${t}" class="${t === sub ? "on" : ""}">${t}</a>`).join("")}</div>${panel("", body)}`;
+};
+P.coverage = async m => {
+ const [inventory, paths] = await Promise.all([api("/coverage/cmdb"), api("/coverage/attack-paths")]);
+ const assetRows = rows => rows.map(a => ({ cells: [link("assets/" + a.id, a.name), esc(a.owner || "Unassigned")] }));
+ m.innerHTML = ph("Coverage", "Reconcile observed assets against CMDB declarations and inspect candidate paths through recorded dependencies.") +
+   `<div class="g2">${panel("Declared in CMDB, never observed", table(["Asset", "Owner"], assetRows(inventory.in_cmdb_never_seen), null, { empty: empty("assets", "No missing observations") }))}${panel("Observed, absent from CMDB", table(["Asset", "Owner"], assetRows(inventory.seen_not_in_cmdb), null, { empty: empty("assets", "No untracked assets") }))}</div>` +
+   panel("Assets without an owner", table(["Asset", "Owner"], assetRows(inventory.no_owner), null, { empty: empty("assets", "All assets have an owner") })) +
+   panel(`Candidate attack paths (${paths.paths.length})`, table(["Path", "Evidence", "Confidence"], paths.paths.map(path => ({
+     cells: [path.assets.map(a => link("assets/" + a.id, a.name)).join(" → "), esc(path.edges.map(e => `${e.type} (${e.basis})`).join(" → ")), num(path.confidence)]
+   })), null, { empty: empty("infrastructure", "No candidate paths", "Paths require recorded external exposure and dependency relationships.") })) +
+   callout("info", `${esc(inventory.limitation)} ${esc(paths.limitation)}`);
+};
+P.effectiveness = async m => {
+ const d = await api("/effectiveness");
+ const pct = d.duplicate_reduction.fraction == null ? "–" : `${(d.duplicate_reduction.fraction * 100).toFixed(1)}%`;
+ m.innerHTML = ph("Effectiveness", "Track model evaluation, duplicate reduction, investigation duration, and remediation outcomes.") +
+   `<div class="kpis"><div class="kpi"><div class="l">Duplicate reduction</div><div class="v">${esc(pct)}</div><div class="s">${d.duplicate_reduction.merged_records} merged of ${d.duplicate_reduction.total_records} asset records</div></div><div class="kpi"><div class="l">Completed investigations</div><div class="v">${d.investigation_time.completed}</div><div class="s">Mean duration: ${d.investigation_time.mean_hours == null ? "not available" : `${num(d.investigation_time.mean_hours, 1)} h`}</div></div></div>` +
+   `<div class="g2">${panel("Identity model evaluation", pb(metricsGrid(d.model_evaluations.identity || { status: "No evaluation recorded" })))}${panel("Anomaly model evaluation", pb(metricsGrid(d.model_evaluations.anomaly || { status: "No evaluation recorded" })))}</div>` +
+   panel("Remediation outcomes", pb(metricsGrid(d.remediation))) +
+   callout("info", esc(d.limitation));
 };
 // ---- investigations / reports
 P.investigations = async (m, id) => {
@@ -536,8 +558,13 @@ P.investigations = async (m, id) => {
   m.innerHTML = ph(`Investigations <span class="count">${d.length}</span>`, "Evidence-grounded investigations. Start one from an asset or finding.") + panel("", table(["#", "Title", "Status", "Assets", "Outcome", "Updated"], d.map(i => ({ id: i.id, cells: [i.id, `<span class="primary">${esc(i.title)}</span>`, badge(human(i.status), i.status === "closed" ? "ok" : "info"), i.asset_ids.length, i.outcome ? badge(human(i.outcome), "analyst") : '<span class="mut">–</span>', when(i.updated_at)] })), r => "investigations/" + r.id, { empty: empty("investigations", "No investigations yet", "Open an asset or finding and choose “Start investigation”.") }));
 };
 P.reports = async m => {
-  const d = await api("/reports");
-  m.innerHTML = ph("Reports", "Generate evidence-based reports. Each states its scope, sources and limitations.") + `<div class="reports">${d.map(r => `<div class="rep"><h4>${ic("reports")}${esc(r.title)}</h4><div class="acts">${["html", "csv", "json"].map(f => `<button class="btn sm" data-rep="${esc(r.kind)}:${f}">${ic("download", "sm")}${f.toUpperCase()}</button>`).join("")}</div></div>`).join("") || empty("reports", "No reports available")}</div>`;
+  const d = await api("/reports"), q = qs().get("q") || "";
+  const rows = d.filter(r => `${r.title} ${r.kind}`.toLowerCase().includes(q.toLowerCase()));
+  m.innerHTML = ph("Reports", "Generate evidence-based reports. Each states its scope, sources and limitations.") +
+    `<form id="report-filter" class="fbar"><label>Filter reports<input name="q" value="${esc(q)}" maxlength="100" placeholder="Search report names"></label><button class="btn">Filter</button>${q ? '<a class="btn ghost" href="#/reports">Clear</a>' : ""}</form>` +
+    `<div class="hint" style="margin:0 0 12px">${rows.length} of ${d.length} reports · HTML, CSV and JSON exports are available where appropriate.</div>` +
+    `<div class="reports">${rows.map(r => `<div class="rep"><h4>${ic("reports")}${esc(r.title)}</h4><div class="acts">${["html", "csv", "json"].map(f => `<button class="btn sm" data-rep="${esc(r.kind)}:${f}">${ic("download", "sm")}${f.toUpperCase()}</button>`).join("")}</div></div>`).join("") || empty("reports", q ? "No reports match that filter" : "No reports available")}</div>`;
+  $("#report-filter", m).onsubmit = e => { e.preventDefault(); const value = new FormData(e.target).get("q").trim(); location.hash = value ? "#/reports?q=" + encodeURIComponent(value) : "#/reports"; };
 };
 // ---- administration
 const kvTree = (o, d = 0) => `<div class="kv">${Object.entries(o || {}).map(([k, v]) => `<div>${esc(human(k))}</div><div>${v && typeof v === "object" ? (Array.isArray(v) ? esc(JSON.stringify(v)) : kvTree(v, d + 1)) : typeof v === "boolean" ? badge(v ? "yes" : "no", v ? "ok" : "neutral") : esc(v ?? "–")}</div>`).join("")}</div>`;
@@ -546,19 +573,21 @@ function adminPager(kind, data) {
   return `<nav class="pagination admin-pagination" aria-label="${kind} pages"><span>${data.total ? `${(page - 1) * data.size + 1}–${Math.min(page * data.size, data.total)} of ${data.total}` : "0 results"}</span><div><button class="btn sm" data-act="admin-page" data-list="${kind}" data-page="${page - 1}" ${page <= 1 ? "disabled" : ""}>Previous</button><span>Page ${page} of ${pages}</span><button class="btn sm" data-act="admin-page" data-list="${kind}" data-page="${page + 1}" ${page >= pages ? "disabled" : ""}>Next</button></div></nav>`;
 }
 P.admin = async m => {
-  const t = ADMIN() ? (S.tab.admin || "system") : "system"; let body = "";
+  const t = ADMIN() ? (S.tab.admin || "system") : "system"; let body = "", userRows = [];
   if (t === "system") {
     const s = await api("/system/status");
-    body = pb(`<div class="pills" style="margin-bottom:12px">${badge("API " + s.api, s.api === "ok" ? "ok" : "error")}${badge("Database " + s.database + (s.database_engine ? " (" + s.database_engine + ")" : ""), s.database === "ok" ? "ok" : "error")}${badge(`Integrations ${s.integrations?.total ?? "–"} · unhealthy ${s.integrations?.unhealthy ?? "–"}`, s.integrations?.unhealthy ? "warn" : "ok")}</div>${kvTree(s)}${ADMIN() ? '<div class="fbar" style="margin-top:14px"><button class="btn" data-act="sweep">Lifecycle sweep</button></div>' : ""}`);
+    body = pb(`<div class="pills" style="margin-bottom:12px">${badge("API " + s.api, s.api === "ok" ? "ok" : "error")}${badge("Database " + s.database + (s.database_engine ? " (" + s.database_engine + ")" : ""), s.database === "ok" ? "ok" : "error")}${badge(`Integrations ${s.integrations?.total ?? "–"} · unhealthy ${s.integrations?.unhealthy ?? "–"}`, s.integrations?.unhealthy ? "warn" : "ok")}${badge(`Worker ${s.runtime_health?.worker?.status || "unknown"}`, s.runtime_health?.worker?.status === "alive" ? "ok" : "warn")}${badge(`Scheduler ${s.runtime_health?.scheduler?.status || "unknown"}${s.scheduler_paused ? " · paused" : ""}`, s.runtime_health?.scheduler?.status === "alive" && !s.scheduler_paused ? "ok" : "warn")}</div>${kvTree(s)}${ADMIN() ? '<div class="fbar" style="margin-top:14px"><button class="btn" data-act="sweep">Lifecycle sweep</button><button class="btn" data-act="retry">Refresh status</button></div>' : ""}`);
   }
   if (t === "users") {
     const state = S.admin, p = new URLSearchParams({ page: state.userPage, size: 25, q: state.userQuery });
     const result = await api("/users?" + p);
+    userRows = result.items;
     body = pb(`<form class="fbar admin-filter" id="users-filter"><label>Search username<input name="q" value="${esc(state.userQuery)}" maxlength="64" aria-label="Search users by username"></label><button class="btn">Apply</button><button class="btn ghost" type="button" data-act="admin-reset-filter" data-list="users">Clear</button></form>`) +
-      table(["User", "Role", "Active", "Last login", "Created"], result.items.map(x => ({ cells: [
+      table(["User", "Role", "Active", "Last login", "Created", "Manage"], result.items.map(x => ({ cells: [
         `<span class="primary">${esc(x.username)}</span>`, badge(x.role, "neutral"),
         x.active ? badge("active", "ok") : badge("disabled", "neutral"),
-        x.last_login ? when(x.last_login) : '<span class="mut">never</span>', x.created_at ? when(x.created_at) : '<span class="mut">–</span>'] }))) +
+        x.last_login ? when(x.last_login) : '<span class="mut">never</span>', x.created_at ? when(x.created_at) : '<span class="mut">–</span>',
+        `<details class="admin-user-edit"><summary>Edit access</summary><form class="admin-user-form" data-user-form="${x.id}"><label>Role<select name="role">${["administrator", "analyst", "manager", "readonly"].map(r => `<option ${r === x.role ? "selected" : ""}>${r}</option>`).join("")}</select></label><label class="admin-active"><span>Account active</span><input name="active" type="checkbox" ${x.active ? "checked" : ""}></label><label>Set temporary password<input name="password" type="password" minlength="12" maxlength="256" autocomplete="new-password" placeholder="Leave blank to keep current"></label><button class="btn sm pri">Save changes</button></form></details>`] }))) +
       adminPager("users", result, "userPage") +
       `<div class="sect" style="padding:0 16px">Create user</div>` +
       pb(`<form class="fbar admin-user-form" id="uf" style="margin:0"><label>Username<input name="u" placeholder="3–64 characters" required minlength="3" maxlength="64" pattern="[A-Za-z0-9_.@\\-]+" autocomplete="off"></label><label>Temporary password<input name="p" type="password" placeholder="12+ characters" required minlength="12" maxlength="256" autocomplete="new-password"></label><label>Role<select name="r"><option>readonly</option><option>manager</option><option>analyst</option><option>administrator</option></select></label><button class="btn pri">${ic("plus", "sm")}Create user</button></form>`);
@@ -574,10 +603,50 @@ P.admin = async m => {
           `<details class="admin-detail"><summary>View details</summary><pre>${esc(detail)}</pre></details>`] };
       })) + adminPager("audit", result, "auditPage");
   }
-  m.innerHTML = ph("Administration", "System health, users and the audit trail.") + `<div class="tabs" role="tablist" aria-label="Administration">${(ADMIN() ? ["system", "users", "audit"] : ["system"]).map(x => `<button role="tab" aria-selected="${x === t}" data-tab="admin:${x}" class="${x === t ? "on" : ""}">${x}</button>`).join("")}</div>${panel("", body)}`;
+  if (t === "operations") {
+    const [jobs, status] = await Promise.all([api("/jobs"), api("/system/status")]);
+    body = panel("Queue health", pb(`<div class="pills">${Object.entries(status.job_counts || {}).map(([k, v]) => badge(`${human(k)} ${v}`, k === "failed" && v ? "error" : "neutral")).join("") || badge("No jobs recorded", "neutral")}</div><div class="hint" style="margin-top:10px">Jobs run asynchronously. Failed job errors are intentionally redacted; inspect server logs using the job ID and request time.</div><div class="fbar" style="margin-top:12px"><button class="btn" data-act="retry">Refresh jobs</button></div>`)) +
+      panel(`Recent background jobs (${jobs.length})`, jobs.length ? table(["ID", "Type", "Source", "Requested by", "Status", "Attempts", "Created", "Details"], jobs.map(j => ({ cells: [
+        j.id, esc(human(j.kind)), j.source_id ? esc(j.source_id) : '<span class="mut">–</span>', esc(j.requested_by || "system"),
+        runBadge(j.status), j.attempts, when(j.created_at),
+        `${j.error ? `<span class="mut">${esc(j.error)}</span>` : ""}${j.status === "failed" ? ` <button class="btn sm" data-act="job-retry" data-id="${j.id}">Retry failed job</button>` : ""}`,
+      ] }))) : empty("queue", "No background jobs yet"));
+  }
+  if (t === "settings") {
+    const d = await api("/system/settings"), e = d.editable, configured = d.environment_managed;
+    body = panel("Runtime settings", pb(`<form id="assessment-age-form" class="fbar"><label>Assessment freshness threshold (hours)<input name="hours" type="number" min="0.1" max="8760" step="0.1" value="${esc(e.assessment_age_hours)}" required></label><button class="btn pri">Save threshold</button></form><div class="hint">This database-backed setting controls when an asset is considered recently assessed. Other deployment settings are read-only here and must be changed in the environment, then restarted.</div>`)) +
+      panel("Scheduler", pb(`<div class="pills">${badge(configured.scheduler_enabled ? "Scheduler available" : "Scheduler disabled by deployment", configured.scheduler_enabled ? "ok" : "neutral")}${badge(e.scheduler_paused ? "Paused" : "Running", e.scheduler_paused ? "warn" : "ok")}</div><div class="fbar" style="margin-top:12px"><button class="btn ${e.scheduler_paused ? "pri" : ""}" data-act="scheduler-pause" data-paused="${!e.scheduler_paused}" ${configured.scheduler_enabled ? "" : "disabled"}>${e.scheduler_paused ? "Resume scheduler" : "Pause scheduler"}</button></div><div class="hint">Pausing stops automatic integration collection, maintenance, threat-feed and webhook dispatch enqueueing. It does not cancel jobs already queued or stop the worker. Use this during planned maintenance.</div>`)) +
+      panel("Deployment-managed settings", pb(`${kvTree(configured)}<div class="hint" style="margin-top:10px">Environment values are shown for operators but cannot be edited in the web UI.</div>`));
+  }
+  if (t === "webhooks") {
+    const deliveries = await api("/webhooks/deliveries");
+    body = panel("Delivery controls", pb(`<div class="hint">Manual dispatch processes due outbox items. Failed deliveries can be retried without creating a duplicate event; delivered events cannot be replayed from this screen.</div><div class="fbar" style="margin-top:12px"><button class="btn pri" data-act="webhook-dispatch">Dispatch due deliveries</button><button class="btn" data-act="retry">Refresh deliveries</button></div>`)) +
+      panel(`Recent webhook deliveries (${deliveries.length})`, deliveries.length ? table(["ID", "Destination", "Event", "Status", "Attempts", "Next attempt", "Delivered", "Action"], deliveries.map(x => ({ cells: [
+        x.id, esc(x.source_name), `<span class="mono">${esc(x.event_key)}</span>`, runBadge(x.status), x.attempts,
+        when(x.next_attempt), when(x.delivered_at),
+        x.status === "failed" ? `<button class="btn sm" data-act="webhook-retry" data-id="${x.id}">Retry failed delivery</button>` : x.error ? esc(x.error) : '<span class="mut">–</span>',
+      ] }))) : empty("webhook", "No webhook deliveries yet"));
+  }
+  const tabs = ADMIN() ? ["system", "users", "audit", "operations", "settings", "webhooks"] : ["system"];
+  m.innerHTML = ph("Administration", "System health, user lifecycle, operational controls and the audit trail.") + `<div class="tabs" role="tablist" aria-label="Administration">${tabs.map(x => `<button role="tab" aria-selected="${x === t}" data-tab="admin:${x}" class="${x === t ? "on" : ""}">${human(x)}</button>`).join("")}</div>${panel("", body)}`;
   const uf = $("#uf", m); if (uf) uf.onsubmit = async e => { e.preventDefault(); const f = new FormData(uf); try { await api("/users", { method: "POST", body: { username: f.get("u"), password: f.get("p"), role: f.get("r") } }); toast("User created", "ok"); render(); } catch (x) { toast(x.message, "err"); } };
+  $$("[data-user-form]", m).forEach(form => form.onsubmit = async e => {
+    e.preventDefault();
+    const user = userRows.find(row => row.id === +form.dataset.userForm);
+    if (!user) return toast("User is no longer on this page. Refresh and try again.", "warn");
+    const data = new FormData(form), password = String(data.get("password") || "");
+    const body = {};
+    if (data.get("role") !== user.role) body.role = data.get("role");
+    if (form.elements.active.checked !== user.active) body.active = form.elements.active.checked;
+    if (password) body.password = password;
+    if (!Object.keys(body).length) return toast("No user changes to save.", "info");
+    if (!await confirmDialog({ title: "Apply user account changes?", message: "Role, active-state or password changes revoke the user's existing sessions. At least one active administrator must remain.", confirm: "Save account changes" })) return;
+    try { await api(`/users/${user.id}`, { method: "PATCH", body }); toast("User updated; active sessions were revoked when required.", "ok"); render(); }
+    catch (x) { toast(x.message, "err"); }
+  });
   const userFilter = $("#users-filter", m); if (userFilter) userFilter.onsubmit = e => { e.preventDefault(); S.admin.userQuery = new FormData(userFilter).get("q").trim(); S.admin.userPage = 1; render(); };
   const auditFilter = $("#audit-filter", m); if (auditFilter) auditFilter.onsubmit = e => { e.preventDefault(); const f = new FormData(auditFilter); S.admin.auditUser = f.get("user").trim(); S.admin.auditAction = f.get("action").trim(); S.admin.auditPage = 1; render(); };
+  const ageForm = $("#assessment-age-form", m); if (ageForm) ageForm.onsubmit = async e => { e.preventDefault(); const hours = Number(new FormData(ageForm).get("hours")); try { await api("/settings/assessment-age", { method: "PUT", body: { hours } }); toast("Assessment threshold updated", "ok"); render(); } catch (x) { toast(x.message, "err"); } };
 };
 
 // ================================================================ 6. integrations
@@ -638,6 +707,7 @@ P.integrations = async m => {
   const sel = S.int.sel && d.find(x => x.id === S.int.sel); let runs = [];
   if (sel && adm) { try { runs = await api(`/integrations/${sel.id}/runs`); } catch (e) { toast(e.message, "err"); } }
   const cnt = k => d.filter(s => stKey(s) === k).length;
+  const unhealthy = adm ? d.filter(s => s.enabled && s.status === "error") : [];
   const tiles = adm ? `<div class="tiles">${TILES.filter(t => cmap[t.kind]).map(t => { const have = d.filter(s => s.kind === t.kind), imp = t.kind !== "tcp_discovery";
     return `<div class="tile"><div class="th"><span class="ti">${ic(t.icon, "lg")}</span><div><h4>${esc(t.title)}</h4><div class="steps">${esc(t.steps)}</div></div></div><p>${esc(t.desc)}</p><div class="ta">${imp && have.length ? `<button class="btn pri" data-w="import:${have[0].id}">${ic("upload", "sm")}Import scan file</button>` : `<button class="btn pri" data-w="add:${t.kind}">${ic("plus", "sm")}${imp ? "Set up integration" : "Configure discovery"}</button>`}${have.length && !imp ? `<button class="btn" data-int="${have[0].id}:select">Open “${esc(have[0].name.length > 18 ? have[0].name.slice(0, 17) + "…" : have[0].name)}”</button>` : ""}<span class="mut" style="align-self:center;font-size:12px">${have.length} configured</span></div></div>`; }).join("")}</div>` : "";
   const detail = sel ? `<section class="panel"><div class="ph2"><h3 class="nm">${esc(sel.name)}</h3><span class="hint">${esc(sel.kind_label)}</span></div><div class="pb"><div id="fb-${sel.id}">${fbHtml(S.int.fb[sel.id])}</div>
@@ -647,6 +717,7 @@ P.integrations = async m => {
     : `<section class="panel"><div class="ph2"><h3>How it works</h3></div><div class="pb"><div class="stepper"><div><span><b>Configure</b><span>Add an integration and set its targets or import options.</span></span></div><div><span><b>Test</b><span>Validate the configuration before anything runs.</span></span></div><div><span><b>Collect or import</b><span>Run discovery now or upload a scan file. Results are ingested, matched to assets and risk-scored.</span></span></div><div><span><b>Review</b><span>Check run counts and any errors in the run history.</span></span></div></div>${adm ? '<div class="hint" style="margin-top:14px">Select an integration to see its configuration and run history.</div>' : '<div class="callout">' + ic("info") + "<div>Running integrations and viewing run history requires an administrator account.</div></div>"}</div></section>`;
   m.innerHTML = ph(`Integrations <span class="count">${d.length}</span>`, "Connect data sources, run discovery and import scan results.", adm ? `<button class="btn" data-w="import:">${ic("upload", "sm")}Import scan file</button><button class="btn pri" data-w="add:">${ic("plus", "sm")}Add integration</button>` : "") + tiles +
     `<div class="strip"><div><b>${d.length}</b><span>Total</span></div><div><b>${cnt("ok")}</b><span>Healthy</span></div><div><b style="${cnt("error") ? "color:#ff8f8b" : ""}">${cnt("error")}</b><span>With errors</span></div><div><b>${cnt("running") + cnt("queued")}</b><span>Running / queued</span></div><div><b>${cnt("never_run") + cnt("off")}</b><span>Never run / disabled</span></div></div>
+    ${unhealthy.length ? panel("Enabled integrations needing attention", pb(unhealthy.map(s => `<p><button class="btn sm" data-int="${s.id}:select">${esc(s.name)}</button> <span class="mut">${esc(s.kind_label)} · ${esc(s.last_error || "Most recent operation failed; check run history.")}</span></p>`).join(""))) : ""}
     <div class="intg"><div>${d.map(s => intCard(s, cmap)).join("") || panel("", empty("integrations", "No integrations configured", adm ? "Add an integration to start collecting data." : ""))}</div><div class="sticky">${detail}</div></div>
     <div class="hint">Credentials are encrypted at rest and never displayed. Cloud/vendor exports are imported as files; HTTP and authorised TCP discovery collectors can run on a schedule.</div>`;
 };
@@ -807,6 +878,25 @@ document.addEventListener("click", async e => {
       await render(); return;
     }
     if (d.act === "retry") { render(); return; }
+    if (d.act === "scheduler-pause") {
+      const paused = d.paused === "true";
+      if (!await confirmDialog({ title: paused ? "Pause scheduled operations?" : "Resume scheduled operations?",
+        message: paused ? "Automatic collection, maintenance, threat-feed and webhook dispatch enqueueing will pause. Queued work will continue." : "Automatic schedules will resume on the next scheduler tick.",
+        confirm: paused ? "Pause scheduler" : "Resume scheduler", danger: paused })) return;
+      return void await busy(t, async () => { await api("/system/scheduler", { method: "PUT", body: { paused } }); done(paused ? "Scheduler paused" : "Scheduler resumed"); });
+    }
+    if (d.act === "job-retry") {
+      if (!await confirmDialog({ title: "Retry failed job?", message: "This re-enqueues the failed operation. It may run a collection or contact an external service.", confirm: "Retry job" })) return;
+      return void await busy(t, async () => { await api(`/jobs/${d.id}/retry`, { method: "POST" }); done("Job re-queued"); });
+    }
+    if (d.act === "webhook-retry") {
+      if (!await confirmDialog({ title: "Retry webhook delivery?", message: "This sends the same event again to the configured external destination.", confirm: "Retry delivery" })) return;
+      return void await busy(t, async () => { await api(`/webhooks/deliveries/${d.id}/retry`, { method: "POST" }); done("Webhook delivery re-queued"); });
+    }
+    if (d.act === "webhook-dispatch") {
+      if (!await confirmDialog({ title: "Dispatch due webhooks?", message: "Due outbox events will be sent to their configured external destinations.", confirm: "Dispatch due events" })) return;
+      return void await busy(t, async () => { const r = await api("/webhooks/dispatch", { method: "POST" }); toast(`Webhook dispatch: ${r.delivered} delivered, ${r.failed_attempts} failed attempts`, r.failed_attempts ? "warn" : "ok"); render(); });
+    }
     if (d.act === "pw") { const i = $("#lp"); i.type = i.type === "password" ? "text" : "password"; t.innerHTML = ic(i.type === "password" ? "eye" : "eyeoff"); t.setAttribute("aria-label", i.type === "password" ? "Show password" : "Hide password"); return; }
     if (d.an) { const [id, st] = d.an.split(":"); await busy(t, async () => { await api("/anomalies/" + id, { method: "PATCH", body: { status: st } }); done("Anomaly updated: " + human(st)); }); return; }
     if (d.idAct) { const [id, a] = d.idAct.split(":");
@@ -822,7 +912,10 @@ document.addEventListener("click", async e => {
       return void await busy(t, async () => { await api(`/investigations/${d.id}/validate`, { method: "POST", body: { outcome: $("#vo").value, conclusion: $("#vc").value } }); done("Investigation validated and closed"); }); }
     if (d.act === "retrain") { if (!await confirmDialog({ title: "Retrain the anomaly model?", message: "The anomaly model will be retrained on data collected by this platform. This replaces the active model version.", confirm: "Retrain" })) return;
       return void await busy(t, async () => { const r = await api("/ml/retrain/anomaly", { method: "POST" }); toast("Retrained: " + JSON.stringify(r).slice(0, 120), "ok"); render(); }); }
+    if (d.act === "retrain-kev") { if (!await confirmDialog({ title: "Train an experimental KEV model?", message: "This trains a time-split candidate from imported NVD records and current CISA KEV labels. It does not change contextual risk scores, and the output is not an exploitation probability.", confirm: "Train candidate" })) return;
+      return void await busy(t, async () => { const r = await api("/ml/retrain/kev-association", { method: "POST" }); toast("KEV model: " + JSON.stringify(r).slice(0, 160), r.status === "candidate" ? "ok" : "warn"); render(); }); }
     if (d.act === "kev") return void await busy(t, async () => { try { const r = await api("/intelligence/kev-sync", { method: "POST" }); toast("KEV synced " + JSON.stringify(r), "ok"); } catch (x) { toast(x.message, "err"); } render(); });
+    if (d.act === "epss") return void await busy(t, async () => { try { const r = await api("/intelligence/epss-sync", { method: "POST" }); toast("EPSS synced " + JSON.stringify(r), "ok"); } catch (x) { toast(x.message, "err"); } render(); });
     if (d.act === "sweep") return void await busy(t, async () => { const r = await api("/system/lifecycle-sweep", { method: "POST" }); toast("Lifecycle sweep: " + JSON.stringify(r), "ok"); });
   } catch (x) { toast(x.message, "err"); }
 });
@@ -885,7 +978,16 @@ P.queue = async m => {
   const bf=$("#bulk-form",m); if(bf) bf.onsubmit=async e=>{e.preventDefault();try{await api("/bulk-triage",{method:"POST",body:{finding_ids:$$('[data-bulk]:checked',m).map(x=>+x.dataset.bulk),workflow:Object.fromEntries(new FormData(bf))}});toast("Bulk triage saved","ok");render();}catch(e){toast(e.message,"warn");}};
 };
 P.search = async m => {
-  const q=qs().get("q")||"", d=q?await api("/search?q="+encodeURIComponent(q)):{assets:[],findings:[],investigations:[]};
-  m.innerHTML=ph("Global search","Search assets, findings and investigations")+`<form id="global-search" class="fbar"><input name="q" value="${esc(q)}" aria-label="Global search" required><button class="btn pri">Search</button></form>`+panel("Assets",pb(d.assets.map(a=>`<p>${link("assets/"+a.id,a.name)}</p>`).join("")||"No matches"))+panel("Findings",findTable(d.findings,"search-findings"))+panel("Investigations",pb(d.investigations.map(i=>`<p>${link("investigations/"+i.id,i.title)}</p>`).join("")||"No matches"));
-  $("#global-search",m).onsubmit=e=>{e.preventDefault();location.hash="#/search?"+new URLSearchParams(new FormData(e.target));};
+  const q=qs().get("q")||"", d=q?await api("/search?q="+encodeURIComponent(q)):{assets:[],findings:[],investigations:[],vulnerabilities:[],integrations:[],reports:[]};
+  const total = ["assets","findings","investigations","vulnerabilities","integrations","reports"].reduce((n,k)=>n+(d[k]?.length||0),0);
+  m.innerHTML=ph("Global search","Search assets, findings, investigations, vulnerability records, integrations and reports")+
+    `<form id="global-search" class="fbar"><label class="search">Search DEEPSIGHT<input name="q" value="${esc(q)}" aria-label="Global search" maxlength="256" placeholder="Asset, CVE, integration, or report" required></label><button class="btn pri">Search</button></form>`+
+    (q ? `<div class="hint" style="margin:0 0 12px">${total} matching records · results are capped at 50 per category</div>` : callout("info","Enter a name, IP address, CVE, integration or report title to search the platform."))+
+    panel(`Assets (${d.assets.length})`,pb(d.assets.map(a=>`<p>${link("assets/"+a.id,a.name)}</p>`).join("")||empty("assets",q?"No matching assets":"Search assets"))) +
+    panel(`Findings (${d.findings.length})`,d.findings.length?findTable(d.findings,"search-findings"):pb(empty("findings",q?"No matching findings":"Search findings"))) +
+    panel(`Investigations (${d.investigations.length})`,pb(d.investigations.map(i=>`<p>${link("investigations/"+i.id,i.title)}</p>`).join("")||empty("investigations",q?"No matching investigations":"Search investigations"))) +
+    panel(`Vulnerabilities (${d.vulnerabilities.length})`,pb(d.vulnerabilities.map(v=>`<p>${link("findings?cve="+encodeURIComponent(v.cve),v.cve)} ${cvssBadge(v.cvss,v.severity)}${kevBadge(v.kev)} <span class="mut wrap">${esc(v.description)}</span></p>`).join("")||empty("findings",q?"No matching vulnerability records":"Search vulnerability records"))) +
+    panel(`Integrations (${d.integrations.length})`,pb(d.integrations.map(i=>`<p><button class="btn sm" data-int="${i.id}:select">${esc(i.name)}</button> ${badge(human(i.status),i.status==="error"?"error":"neutral")} <span class="mut">${esc(i.kind)}${i.enabled?"":" · disabled"}</span></p>`).join("")||empty("integrations",q?"No matching integrations":"Search integrations"))) +
+    panel(`Reports (${d.reports.length})`,pb(d.reports.map(r=>`<p>${link("reports?q="+encodeURIComponent(r.kind),r.title)}</p>`).join("")||empty("reports",q?"No matching reports":"Search reports")));
+  $("#global-search",m).onsubmit=e=>{e.preventDefault();const value=new FormData(e.target).get("q").trim();location.hash=value?"#/search?q="+encodeURIComponent(value):"#/search";};
 };

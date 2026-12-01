@@ -16,19 +16,20 @@ MACHINE LEARNING-DRIVEN ATTACK SURFACE INTELLIGENCE AND VULNERABILITY MANAGEMENT
 ## State of the work
 - Prototype of selected parts of the DEEPSIGHT vision. Keep the vision and the prototype's demonstrable behaviour separate in
   every document: capabilities not yet built are described in the future tense, not as defects.
-- Verified on 1 December 2026: 94 tests pass on SQLite; ruff, `node --check`, compileall, and the dependency audit pass.
-  See `docs/QA.md` section 0. PostgreSQL, Docker, deployment and browser checks remain unverified in this pass.
-- Interface: Monitor (Overview, Work queue, Assets, Findings, Infrastructure), Analyze (Intelligence, Investigations, Reports),
+- Verified on 1 December 2026: 108 tests pass on SQLite; Ruff, Python compileall, JavaScript syntax and diff checks pass. Browser smoke checks exercised administrator user creation/edit, System, Operations, Settings and Webhooks tabs, expanded search, reports and integrations; no browser console errors or warnings.
+  PostgreSQL, Docker and production deployment checks remain unverified. See `docs/QA.md` section 0.
+- Interface: Monitor (Overview, Work queue, Assets, Findings, Infrastructure), Analyze (Intelligence, Coverage, Effectiveness, Investigations, Reports),
   Platform (Integrations, Global search, Administration) and the assistant panel. New installations are empty.
-  `/api/effectiveness` and `/api/coverage/*` remain as APIs without a page.
+  `/api/effectiveness` and `/api/coverage/*` also back their corresponding UI pages. Administration now includes System, Users, Audit, Operations, Settings and Webhooks tabs for administrators.
 
 ## Open items
 1. **Not re-run since the original 1.1.0 pass:** PostgreSQL suite, Docker image build and compose stack, the four-container lab,
-   browser walk through, backup/restore, load and evaluation scripts. The saved Docker build log came from a `Dockerfile.qa`
+   full browser walkthrough, backup/restore, load and evaluation scripts. A focused browser smoke test covered the updated pages.
+   The saved Docker build log came from a `Dockerfile.qa`
    that is not in this repository; run `docker build -t deepsight:1.1.1 .` to confirm the shipped `Dockerfile`.
-2. **No model trained on CISA KEV.** Contextual risk is an explainable weighted heuristic (see Status).
+2. **No real-world validated KEV model.** An experimental pipeline now evaluates NVD/KEV candidates; it is uncalibrated and not part of contextual risk. Contextual risk remains an explainable weighted heuristic (see Status).
 3. **Small, synthetic validation sets.** Identity (16 pairs), anomaly (12 events), assistant (4 questions), load (up to 5,001 assets).
-4. **Not exercised:** KEV/NVD network sync, Claude assistant mode, webhooks to a real receiver, multi-replica operation.
+4. **Not exercised:** KEV/NVD/EPSS network sync, Claude assistant mode, webhooks to a real receiver, multi-replica operation, PostgreSQL and Docker for the current branch.
 
 ## Development and change policy
 All parts of DEEPSIGHT are open to improvement, including the web interface, Administration, authentication, sessions,

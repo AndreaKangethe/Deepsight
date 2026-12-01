@@ -4,11 +4,11 @@
 
 ## 0. Current results (1 December 2026, Linux, Python 3.12.3, Node 26.13.0, SQLite)
 
-Run from the project root on the 1.1.1 files.
+Run from the project root on the current worktree.
 
 | Command | Result |
 |---|---|
-| `python -m pytest tests -q` | **94 passed** in about 34 s |
+| `python -m pytest tests -q` | **108 passed** in about 34 s |
 | `ruff check app lab scripts tests` | All checks passed |
 | `node --check app/static/app.js` | ok |
 | `python -m compileall -q app lab scripts` | ok |
@@ -16,7 +16,7 @@ Run from the project root on the 1.1.1 files.
 
 The retired protected-scope baseline test was removed; it invoked `scripts/check_scope.py`, which is absent, and the project explicitly has no permanently protected code area or baseline comparison. The suite passes without that obsolete check. PyJWT 2.15.1 is pinned in `requirements.txt` and `constraints.txt`; the dependency audit found no known vulnerabilities in the current requirements.
 
-**Not re-run in this pass:** PostgreSQL suite (no database available), Docker build and lab, browser walk through, backup/restore, load tests, fixed evaluation. Their last results are in sections 1–2 and still describe the unchanged engines.
+**Not re-run in this pass:** PostgreSQL suite (no database available), Docker build and lab, full browser walkthrough, backup/restore, load tests, fixed evaluation. Focused local browser checks covered Coverage, Effectiveness, Intelligence, Administration system/users/operations/settings/webhooks, global search, reports and integrations. The user create/edit flow succeeded, and the browser reported no console errors or warnings. Results in sections 1–2 are historical and still describe the unchanged engines.
 
 ## Original 1.1.0 record (15 November 2026)
 
@@ -109,14 +109,14 @@ captured and reported separately; it is not a measured effect of real analyst fe
 
 1. **CI workflow not executed.** `.github/workflows/ci.yml` has three jobs (`verify`, `image`, `dependency-audit`) covering the checks in section 0 plus `docker build`; it has not run on a CI service.
 2. **Docker.** See section 2. The full compose stack and the four-container IoT lab were not started in the final pass.
-3. **No model trained on CISA KEV.** The brief made it optional. The contextual risk score remains a weighted heuristic.
+3. **No real-world validated KEV model.** The new candidate pipeline is exercised on synthetic fixtures only. Contextual risk remains a weighted heuristic and does not include candidate outputs.
 4. **Small, synthetic validation.** Evaluation fixtures, the assistant question set (4 questions) and the load test are small and
    synthetic. The identity and anomaly models were trained on generated data.
 5. **Assessment evidence.** Only observations that declare a complete, successful vulnerability assessment (Trivy/Grype imports,
    or the API with an `assessment` block) make an asset “no vulnerability detected”. Demo scanner-CSV data therefore shows assets as
    “not recently assessed”.
-6. **Not exercised:** KEV/NVD network sync, EPSS download (values are imported), the assistant in Claude mode, delivery of webhooks
-   to a real receiver, live customer infrastructure, mobile layout in the final pass, multi-replica operation.
+6. **Not exercised:** live KEV/NVD/EPSS downloads (EPSS parsing and sync are fixture-tested), the assistant in Claude mode, delivery of webhooks
+   to a real receiver, live customer infrastructure, the full mobile/browser walkthrough, multi-replica operation.
 7. **CMDB flag.** A source is counted as the CMDB only when created with category `cmdb` (or `config.is_cmdb`) through the API;
    the integration dialog has no such field.
 8. **Authentication.** Unchanged from 1.0.2, including the absence of SSO/MFA.

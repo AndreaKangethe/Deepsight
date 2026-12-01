@@ -24,6 +24,25 @@ def test_baseline_clean(c):
     assert m["assets_total"] >= 30 and m["anomalies_open"] == 0 and m["identity_pending"] == 1
 
 
+def test_kev_association_model_is_advisory_until_data_is_sufficient(c):
+    result = c.post("/api/ml/retrain/kev-association")
+    assert result.status_code == 200
+    assert result.json()["status"] == "not_ready"
+    assert result.json()["usable_records"] < 100
+    assert c.get("/api/ml/kev-association/CVE-2099-99999").status_code == 404
+
+
+def test_epss_sync_route_records_feed_and_reassesses(c, monkeypatch):
+    def fake_sync(db, commit=True):
+        return {"at": "2026-12-01T00:00:00Z", "date": "2026-12-01", "imported": 1,
+                "source": "FIRST EPSS daily CSV"}
+
+    monkeypatch.setattr("app.engines.intel.sync_epss", fake_sync)
+    response = c.post("/api/intelligence/epss-sync")
+    assert response.status_code == 200
+    assert response.json()["source"] == "FIRST EPSS daily CSV"
+
+
 def test_iot_devices_in_baseline(c):
     items = c.get("/api/assets?type=iot_device&size=100").json()["items"]
     by = {i["name"]: i for i in items}

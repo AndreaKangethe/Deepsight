@@ -10,6 +10,7 @@ platform's own change vectors once enough exist; analyst reviews (true/false pos
 stored so real evaluation is possible. Nothing here is a calibrated probability of compromise.
 """
 import logging
+import hashlib
 import math
 import random
 import re
@@ -17,12 +18,14 @@ import threading
 
 import numpy as np
 from sklearn.ensemble import IsolationForest
+from sklearn.feature_extraction import DictVectorizer
 from sklearn.linear_model import LogisticRegression
-from sklearn.metrics import precision_score, recall_score, roc_auc_score
+from sklearn.metrics import (average_precision_score, brier_score_loss, precision_score, recall_score,
+                             roc_auc_score)
 
 from ..config import settings
 from ..db import session_scope
-from ..models import EvalVector, ModelRun
+from ..models import EvalVector, ModelRun, Vulnerability
 from ..util import now
 
 log = logging.getLogger("asivm.ml")
@@ -286,8 +289,150 @@ class AnomalyModel:
         return s, contrib
 
 
+class KevAssociationModel:
+    """Experimental, time-split model for association with CISA KEV inclusion.
+
+    KEV membership is a threat-intelligence label, not a confirmed exploitation
+    outcome. Scores are therefore not probabilities of exploitation or compromise.
+    """
+    name = "kev-association"
+    minimum_rows = 100
+    maximum_rows = 50000
+
+    def __init__(self):
+        self.vectorizer = None
+        self.classifier = None
+        self.version = "deepsight-kev-association-untrained"
+        self.metrics = {"status": "not_ready", "reason": "No sufficiently large NVD/KEV dataset has been trained."}
+        self.inferences = 0
+        self.errors = 0
+
+    @staticmethod
+    def _features(vulnerability):
+        def value(name, default=None):
+            return vulnerability.get(name, default) if isinstance(vulnerability, dict) else getattr(vulnerability, name, default)
+
+        features = {}
+        cvss = value("cvss")
+        if cvss is not None:
+            features["cvss"] = max(0.0, min(10.0, float(cvss)))
+        for cwe in (value("cwe_ids") or [])[:20]:
+            if isinstance(cwe, str) and re.fullmatch(r"CWE-\d+", cwe):
+                features[f"cwe={cwe}"] = 1.0
+        for vendor in (value("vendor_names") or [])[:20]:
+            if isinstance(vendor, str) and vendor not in {"", "*", "-"}:
+                features[f"vendor={vendor.lower()}"] = 1.0
+        vector = value("cvss_vector")
+        if isinstance(vector, str):
+            for component in vector.split("/")[1:]:
+                if re.fullmatch(r"[A-Z]{1,4}:[A-Z0-9.]+", component):
+                    features[f"vector={component}"] = 1.0
+        return features
+
+    def train(self, vulnerabilities, seed=29):
+        rows = []
+        for v in vulnerabilities:
+            published = getattr(v, "published", None)
+            label = getattr(v, "kev", None)
+            if (getattr(v, "source", None) != "nvd" or not getattr(v, "enriched", False)
+                    or label is None or not published
+                    or getattr(v, "cvss", None) is None):
+                continue
+            features = self._features(v)
+            if features:
+                rows.append((published, v.cve_id, features, int(bool(label))))
+        rows.sort(key=lambda row: (row[0], row[1]))
+        if len(rows) < self.minimum_rows:
+            result = {"status": "not_ready", "reason": f"Need at least {self.minimum_rows} complete NVD records.",
+                      "usable_records": len(rows)}
+            if self.classifier is None:
+                self.metrics = result
+            return result
+
+        split = int(len(rows) * 0.8)
+        train_rows, test_rows = rows[:split], rows[split:]
+        y_train = np.asarray([row[3] for row in train_rows])
+        y_test = np.asarray([row[3] for row in test_rows])
+        if (len(set(y_train)) < 2 or len(set(y_test)) < 2
+                or int(y_train.sum()) < 10 or int(y_test.sum()) < 2):
+            result = {"status": "not_ready",
+                      "reason": "The chronological split needs both classes, including at least 10 training and 2 holdout KEVs.",
+                      "usable_records": len(rows), "train_records": len(train_rows), "holdout_records": len(test_rows)}
+            if self.classifier is None:
+                self.metrics = result
+            return result
+
+        vectorizer = DictVectorizer()
+        x_train = vectorizer.fit_transform([row[2] for row in train_rows])
+        x_test = vectorizer.transform([row[2] for row in test_rows])
+        classifier = LogisticRegression(class_weight="balanced", max_iter=2000, random_state=seed)
+        classifier.fit(x_train, y_train)
+        predicted = classifier.predict_proba(x_test)[:, 1]
+
+        baseline_vectorizer = DictVectorizer()
+        baseline_train = baseline_vectorizer.fit_transform([{"cvss": row[2].get("cvss", 0.0)} for row in train_rows])
+        baseline_test = baseline_vectorizer.transform([{"cvss": row[2].get("cvss", 0.0)} for row in test_rows])
+        baseline = LogisticRegression(class_weight="balanced", max_iter=2000, random_state=seed)
+        baseline.fit(baseline_train, y_train)
+        baseline_predicted = baseline.predict_proba(baseline_test)[:, 1]
+
+        cutoff = test_rows[0][0]
+        fingerprint_data = "|".join(
+            f"{row[1]}:{row[3]}:{sorted(row[2].items())}" for row in rows
+        )
+        fingerprint = hashlib.sha256(fingerprint_data.encode()).hexdigest()[:12]
+        auc = float(roc_auc_score(y_test, predicted))
+        baseline_auc = float(roc_auc_score(y_test, baseline_predicted))
+        self.vectorizer, self.classifier = vectorizer, classifier
+        self.version = f"deepsight-kev-association-1.0-{fingerprint}"
+        self.metrics = {
+            "status": "candidate",
+            "usable_records": len(rows),
+            "train_records": len(train_rows),
+            "holdout_records": len(test_rows),
+            "training_kev_count": int(y_train.sum()),
+            "holdout_kev_count": int(y_test.sum()),
+            "time_split_cutoff": cutoff.isoformat(),
+            "holdout_roc_auc": round(auc, 4),
+            "cvss_only_baseline_roc_auc": round(baseline_auc, 4),
+            "holdout_average_precision": round(float(average_precision_score(y_test, predicted)), 4),
+            "holdout_brier_score": round(float(brier_score_loss(y_test, predicted)), 4),
+            "beats_cvss_baseline": auc > baseline_auc,
+            "eligible_for_shadow_review": auc > baseline_auc and auc >= 0.65,
+            "caveat": "Predicts association with current CISA KEV membership, not exploitation or compromise. "
+                      "Non-KEV CVEs are unlabeled negatives; output is uncalibrated and is not included in risk scores.",
+        }
+        return self.metrics
+
+    def predict(self, vulnerability):
+        if self.classifier is None or self.vectorizer is None:
+            return {"available": False, "reason": self.metrics.get("reason", "No trained candidate is available.")}
+        features = self._features(vulnerability)
+        if not features:
+            return {"available": False, "reason": "No supported CVSS, CWE, vendor, or CVSS-vector features."}
+        try:
+            transformed = self.vectorizer.transform([features])
+            score = float(self.classifier.predict_proba(transformed)[0, 1])
+            coefficients = self.classifier.coef_[0]
+            contributions = [
+                {"feature": self.vectorizer.get_feature_names_out()[index],
+                 "contribution": round(float(coefficients[index] * value), 4)}
+                for index, value in zip(transformed.indices, transformed.data)
+            ]
+            contributions.sort(key=lambda item: abs(item["contribution"]), reverse=True)
+            self.inferences += 1
+            return {"available": True, "model_version": self.version, "raw_score": round(score, 4),
+                    "score_type": "uncalibrated KEV-association model output; not exploitation probability",
+                    "explanations": contributions[:5], "used_in_risk_score": False}
+        except Exception:
+            self.errors += 1
+            log.exception("KEV association model inference failed")
+            return {"available": False, "reason": "Model inference failed; check server logs."}
+
+
 _er = EntityResolutionModel()
 _an = AnomalyModel()
+_kev = KevAssociationModel()
 
 
 def entity_model():
@@ -317,6 +462,23 @@ def register_models():
                     old.status = "retired"
                 db.add(ModelRun(name=m.name, version=m.version, metrics=m.metrics, data_origin=origin,
                                 notes=m.metrics.get("caveat")))
+        vulnerabilities = (db.query(Vulnerability)
+                           .filter(Vulnerability.source == "nvd", Vulnerability.enriched.is_(True),
+                                   Vulnerability.published.isnot(None), Vulnerability.cvss.isnot(None))
+                           .order_by(Vulnerability.published.desc())
+                           .limit(_kev.maximum_rows).all())
+        with _lock:
+            result = _kev.train(vulnerabilities)
+        if result.get("status") == "candidate":
+            exists = db.query(ModelRun).filter(ModelRun.name == _kev.name,
+                                               ModelRun.version == _kev.version).first()
+            if not exists:
+                for old in db.query(ModelRun).filter(ModelRun.name == _kev.name,
+                                                     ModelRun.status == "candidate"):
+                    old.status = "retired"
+                db.add(ModelRun(name=_kev.name, version=_kev.version, metrics=_kev.metrics,
+                                status="candidate", data_origin="NVD + CISA KEV",
+                                notes=_kev.metrics["caveat"]))
 
 
 def retrain_anomaly():
@@ -333,6 +495,33 @@ def retrain_anomaly():
     return _an.metrics
 
 
+def retrain_kev_association():
+    with session_scope() as db:
+        rows = (db.query(Vulnerability)
+                .filter(Vulnerability.source == "nvd", Vulnerability.enriched.is_(True),
+                        Vulnerability.published.isnot(None), Vulnerability.cvss.isnot(None))
+                .order_by(Vulnerability.published.desc())
+                .limit(_kev.maximum_rows).all())
+        with _lock:
+            result = _kev.train(rows)
+        if result.get("status") != "candidate":
+            return result
+        exists = db.query(ModelRun).filter(ModelRun.name == _kev.name,
+                                           ModelRun.version == _kev.version).first()
+        if not exists:
+            for old in db.query(ModelRun).filter(ModelRun.name == _kev.name,
+                                                 ModelRun.status == "candidate"):
+                old.status = "retired"
+            db.add(ModelRun(name=_kev.name, version=_kev.version, metrics=_kev.metrics,
+                            status="candidate", data_origin="NVD + CISA KEV",
+                            notes=_kev.metrics["caveat"]))
+    return result
+
+
+def predict_kev_association(vulnerability):
+    return _kev.predict(vulnerability)
+
+
 def model_status(db):
     out = []
     for m in (_er, _an):
@@ -341,6 +530,12 @@ def model_status(db):
                     "trained_at": run.trained_at.isoformat() + "Z" if run else None, "metrics": m.metrics,
                     "inferences": m.inferences, "errors": m.errors,
                     "threshold": round(m.effective_threshold, 4) if hasattr(m, "effective_threshold") else None})
+    candidate = db.query(ModelRun).filter(ModelRun.name == _kev.name,
+                                          ModelRun.status == "candidate").order_by(ModelRun.id.desc()).first()
+    out.append({"name": _kev.name, "version": _kev.version, "data_origin": "NVD + CISA KEV",
+                "trained_at": candidate.trained_at.isoformat() + "Z" if candidate else None,
+                "metrics": _kev.metrics, "inferences": _kev.inferences, "errors": _kev.errors,
+                "threshold": None})
     out.append({"name": "contextual-risk", "version": "deepsight-contextual-risk-1.1.0-heuristic", "data_origin": "none (rule-weighted)",
                 "metrics": {"caveat": "Transparent weighted logistic score; UNCALIBRATED. Not a probability of "
                                       "compromise. Needs analyst-validated outcomes before it can be learned."},
