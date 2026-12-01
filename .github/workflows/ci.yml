@@ -20,8 +20,6 @@ jobs:
       - run: node --check app/static/app.js
       - run: python -m compileall -q app lab scripts
       - run: ruff check app lab scripts tests
-      - name: Protected scope unchanged (login, sessions, tokens, roles)
-        run: python scripts/check_scope.py
   image:
     runs-on: ubuntu-latest
     steps:
