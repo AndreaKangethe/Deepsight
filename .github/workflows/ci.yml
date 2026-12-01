@@ -1,0 +1,39 @@
+name: DEEPSIGHT checks
+on: [push, pull_request]
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: |
+            requirements*.txt
+            constraints.txt
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: python -m pip install -r requirements-dev.txt
+      - run: python -m pytest tests -q
+      - run: node --check app/static/app.js
+      - run: python -m compileall -q app lab scripts
+      - run: ruff check app lab scripts tests
+      - name: Protected scope unchanged (login, sessions, tokens, roles)
+        run: python scripts/check_scope.py
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t deepsight:ci .
+  dependency-audit:
+    # Separate job so a dependency advisory cannot hide test or image results. See docs/QA.md, open item 1.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install pip-audit==2.10.1
+      - run: pip-audit -r requirements.txt
