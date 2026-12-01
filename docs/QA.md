@@ -12,12 +12,9 @@ Run from the project root on the 1.1.1 files.
 | `ruff check app lab scripts tests` | All checks passed |
 | `node --check app/static/app.js` | ok |
 | `python -m compileall -q app lab scripts` | ok |
-| `python scripts/check_scope.py` | **15 of 15** protected comparisons unchanged against `qa/protected-scope-baseline.json` |
 | `pip-audit -r requirements.txt` | Still reports PyJWT 2.12.1 advisories; fixed versions are 2.13.0–2.15.0 (one advisory lists none) |
 
-**Protected scope.** The baseline was recorded from the supplied 1.1.0 files **before** any 1.1.1 edit, and the check passes on the edited files. It is a baseline of the supplied code, not a fresh comparison with the 1.0.2 archive. The earlier script also failed against the current `app/static/app.js`, because the `boot();` marker it searched for no longer exists. The rewritten script finds each function by its own boundaries, includes route decorators, runs without the archive, and was shown to fail when `verify_password` was altered.
-
-**PyJWT trial.** With `pyjwt==2.15.1` installed in a scratch environment, all 87 tests passed; the pinned version was then restored. This is evidence that the upgrade is compatible with the authentication tests, but it is **not applied**, because tokens and sessions are outside this work's scope. It is a one-line change in `requirements.txt` (and `constraints.txt`) for a deliberate, separate decision.
+**PyJWT trial.** With `pyjwt==2.15.1` installed in a scratch environment, all 87 tests passed; the pinned version was then restored. This is evidence of compatibility with that test suite, not a substitute for a current dependency review. The upgrade remains an open security improvement.
 
 **Not re-run in this pass:** PostgreSQL suite (no database available), Docker build and lab, browser walk through, backup/restore, load tests, fixed evaluation. Their last results are in sections 1–2 and still describe the unchanged engines. The 1.1.1 code changes touch configuration parsing, CSV export, one audit call and tooling only.
 
@@ -105,12 +102,12 @@ captured and reported separately; it is not a measured effect of real analyst fe
 |---|---|---|
 | Per-phase test counts (`qa/phase1.txt` … `qa/phase7.txt`) | 35, 38, 46, 47, 49, 55, 55, 62 passed | superseded by section 1 |
 | Docker image build (`qa/docker-build.txt`) | built `deepsight:1.1.0` | No Docker daemon in the recovery environment. The log was produced from a `Dockerfile.qa`, which is not in this repository, so it does not prove the shipped `Dockerfile` builds. Re-run `docker build -t deepsight:1.1.0 .` |
-| Protected-scope check (`qa/protected-scope.json`) | 15 of 15 comparisons true | needs the 1.0.2 archive (`python scripts/check_scope.py <archive>`) |
+| Protected-scope check (`qa/protected-scope.json`) | 15 of 15 comparisons true | Historical release guard; retired for current development because all code areas are open to reviewed improvement. |
 | Original-archive baseline (1.0.2 QA) | 23 passed, 1 failed (duplicate IoT findings, fixed in 1.0.1) | superseded |
 
 ## 3. Unresolved issues and limits (current)
 
-1. **Dependency advisory.** `pip-audit` reports advisories against PyJWT 2.12.1 (16 distinct in the original record). Fixed versions are 2.13.0–2.15.0 (PYSEC-2026-4146 lists none). Upgrading was not done because sessions and tokens are out of scope; section 0 shows the suite passes on 2.15.1. CI now runs the audit as its own job, so the advisory no longer hides test or image results, and that job fails until PyJWT is upgraded.
+1. **Dependency advisory.** `pip-audit` reported advisories against PyJWT 2.12.1 (16 distinct in the original record). A scratch test passed on 2.15.1, but the pinned version still needs a reviewed update and a fresh full test/audit run. Authentication and session code are in scope for improvement.
 2. **CI workflow not executed.** `.github/workflows/ci.yml` now has three jobs (`verify`, `image`, `dependency-audit`) covering the checks in section 0 plus `docker build`; it has not run on a CI service.
 3. **Docker.** See section 2. The full compose stack and the four-container IoT lab were not started in the final pass.
 4. **No model trained on CISA KEV.** The brief made it optional. The contextual risk score remains a weighted heuristic.
@@ -134,6 +131,5 @@ python scripts/load_test.py --assets 1000 && python scripts/load_test.py --asset
 python scripts/measure_evaluation.py
 pip-audit -r requirements.txt
 python scripts/backup.py backup backup.json && python scripts/backup.py check backup.json
-python scripts/check_scope.py
 ```
 Notes from before 1.1.0 are kept in [FIXES.md](FIXES.md) (historical).
