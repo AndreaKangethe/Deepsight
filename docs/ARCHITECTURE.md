@@ -79,7 +79,7 @@ Asset status is one of `discovered`, `active`, `changed`, `inactive`, `unreachab
 
 Roles are Administrator, Analyst, Manager and Read-only. Sessions use signed bearer tokens. Passwords are salted PBKDF2 hashes. Integration secrets are encrypted with a key derived from `ASIVM_SECRET_KEY`. Actions are written to the audit log. Requests are rate limited, and the interface is served with a strict Content-Security-Policy. HTTP collectors refuse loopback, link-local and cloud-metadata destinations. TCP discovery needs an explicit authorization flag and an allowed-CIDR list. The assistant is read-only and treats asset text as untrusted data.
 
-Not provided by the application: TLS termination, SSO and MFA. Put it behind a reverse proxy that terminates TLS. Login, sessions, tokens, passwords, roles and access control are a protected scope that this release does not change; `scripts/check_scope.py` verifies that.
+Not provided by the application: TLS termination, SSO and MFA. Put it behind a reverse proxy that terminates TLS. Authentication, sessions, tokens, passwords, roles and access control are normal areas for future engineering improvements; changes must preserve or strengthen security, include migration and compatibility planning where needed, and be covered by focused security and regression tests.
 
 ## 9. API groups
 

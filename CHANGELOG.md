@@ -1,5 +1,14 @@
 # Changelog
 
+## Development policy update — 1 December 2026
+
+- Opened every DEEPSIGHT area to intentional improvement, including the web interface, Administration, authentication, sessions,
+  tokens, password handling, roles, permissions, APIs, data models, integrations, ML and deployment.
+- Retired the protected-scope baseline and CI check. Security-sensitive changes remain subject to focused review, regression tests,
+  dependency audits and migration/compatibility checks; the policy is to preserve or strengthen security, not to bypass it.
+- Updated HANDOFF, architecture, implementation status, QA, README and CI guidance to match the open development policy.
+
+
 ## 1.1.1 — 28 November 2026
 
 Documentation, tooling and small hardening changes. No change to features, interface, data model, or to the protected
