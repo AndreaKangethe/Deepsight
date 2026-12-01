@@ -5,6 +5,15 @@ from .db import Base
 from .models import AssetIdentifier, IdentityBlock, SchemaVersion
 
 
+def _vulnerability_column_additions(dialect_name):
+    return {
+        "cvss_vector": "VARCHAR(256)",
+        "cwe_ids": "JSON",
+        "vendor_names": "JSON",
+        "nvd_modified": "TIMESTAMP" if dialect_name == "postgresql" else "DATETIME",
+    }
+
+
 def upgrade(engine):
     Base.metadata.create_all(engine)
     columns = {column["name"] for column in inspect(engine).get_columns("users")}
@@ -12,12 +21,7 @@ def upgrade(engine):
         with engine.begin() as conn:
             conn.execute(text("ALTER TABLE users ADD COLUMN session_version INTEGER NOT NULL DEFAULT 0"))
     vulnerability_columns = {column["name"] for column in inspect(engine).get_columns("vulnerabilities")}
-    additions = {
-        "cvss_vector": "VARCHAR(256)",
-        "cwe_ids": "JSON",
-        "vendor_names": "JSON",
-        "nvd_modified": "DATETIME",
-    }
+    additions = _vulnerability_column_additions(engine.dialect.name)
     with engine.begin() as conn:
         for name, column_type in additions.items():
             if name not in vulnerability_columns:
