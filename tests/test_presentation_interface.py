@@ -69,6 +69,13 @@ def test_internal_presentation_routes_are_not_exposed(platform):
         assert client.post(path, json={}).status_code == 404
 
 
+def test_app_script_is_revalidated_after_deploy(platform):
+    client, _, _ = platform
+    response = client.get("/static/app.js")
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "no-cache"
+
+
 def test_normal_import_enriches_inventory_and_records_a_run(platform):
     client, sessions, tokens = platform
     created = client.post("/api/integrations", json={"name": "Facilities inventory", "kind": "csv_hosts"})

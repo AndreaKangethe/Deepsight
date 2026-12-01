@@ -257,6 +257,8 @@ async def security_middleware(request: Request, call_next):
         resp.headers["Content-Security-Policy"] = CSP
     if request.url.path.startswith("/api"):
         resp.headers["Cache-Control"] = "no-store"
+    elif request.url.path == "/static/app.js":
+        resp.headers["Cache-Control"] = "no-cache"
     return resp
 
 
