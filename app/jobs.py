@@ -12,7 +12,7 @@ from .util import iso, now
 log=logging.getLogger('deepsight.jobs')
 
 
-def enqueue(db,kind,source_id=None,user='system'):
+def enqueue(db,kind,source_id=None,user='system',commit=True):
     key=f'{kind}:{source_id or 0}'
     existing=db.query(BackgroundJob).filter(BackgroundJob.active_key==key).first()
     if existing:return existing
@@ -25,7 +25,8 @@ def enqueue(db,kind,source_id=None,user='system'):
     if source_id:
         src=db.get(Source,source_id)
         if src:src.status='queued'
-    db.commit()
+    if commit:
+        db.commit()
     return job
 
 

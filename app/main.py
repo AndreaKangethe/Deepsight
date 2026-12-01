@@ -223,16 +223,33 @@ async def _db_value_error(request: Request, exc):
     orig = getattr(exc, "orig", None)
     if isinstance(exc, sa_exc.DataError) or isinstance(orig, OverflowError):
         return JSONResponse({"detail": "value out of range or not storable"}, status_code=422)
-    log.error("database error on %s %s: %s", request.method, request.url.path, exc)
-    return JSONResponse({"detail": "Internal Server Error"}, status_code=500)
+    request_id = getattr(request.state, "request_id", secrets.token_hex(8))
+    log.error("database error request_id=%s on %s %s: %s",
+              request_id, request.method, request.url.path, exc)
+    return JSONResponse({"detail": "Internal Server Error", "request_id": request_id}, status_code=500,
+                        headers={"X-Request-ID": request_id})
+
+
+@app.exception_handler(Exception)
+async def _unexpected_error(request: Request, exc: Exception):
+    request_id = getattr(request.state, "request_id", secrets.token_hex(8))
+    log.exception("unhandled request failure request_id=%s method=%s path=%s",
+                  request_id, request.method, request.url.path)
+    return JSONResponse({"detail": "Internal Server Error", "request_id": request_id}, status_code=500,
+                        headers={"X-Request-ID": request_id, "Cache-Control": "no-store",
+                                 "X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY",
+                                 "Referrer-Policy": "no-referrer", "Content-Security-Policy": CSP})
 
 
 @app.middleware("http")
 async def security_middleware(request: Request, call_next):
+    request_id = secrets.token_hex(8)
+    request.state.request_id = request_id
     ip = request.client.host if request.client else "?"
     if request.url.path.startswith("/api") and not limiter.allow(f"ip:{ip}", settings.rate_limit_per_min):
-        return JSONResponse({"detail": "rate limit exceeded"}, status_code=429)
+        return JSONResponse({"detail": "rate limit exceeded"}, status_code=429, headers={"X-Request-ID": request_id})
     resp = await call_next(request)
+    resp.headers["X-Request-ID"] = request_id
     resp.headers["X-Content-Type-Options"] = "nosniff"
     resp.headers["X-Frame-Options"] = "DENY"
     resp.headers["Referrer-Policy"] = "no-referrer"

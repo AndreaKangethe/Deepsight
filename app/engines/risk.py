@@ -164,11 +164,12 @@ def reassess_asset(db: Session, asset_id: int, force=False, g=None, ts=None):
     return {"score": agg, "level": level, "confidence": conf}
 
 
-def reassess_all(db: Session, force=False):
+def reassess_all(db: Session, force=False, commit=True):
     g = build_graph(db)
     n = 0
     for (aid,) in db.query(Asset.id).filter(Asset.merged_into.is_(None)).all():
         reassess_asset(db, aid, force=force, g=g)
         n += 1
-    db.commit()
+    if commit:
+        db.commit()
     return n

@@ -75,7 +75,7 @@ def test_existing_database_migration_preserves_rows_and_adds_blocks(tmp_path):
     upgrade(e);upgrade(e)
     with Session(e) as db:
         assert db.query(Asset).one().name=='legacy-device'
-        assert db.query(AssetIdentifier).count()==1 and db.query(SchemaVersion).count()==2
+        assert db.query(AssetIdentifier).count()==1 and db.query(SchemaVersion).count()==3
         assert find_candidates(db,{'hostname':['legacy-device.new.example']})=={aid}
 
 

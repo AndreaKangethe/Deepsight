@@ -302,3 +302,10 @@ pre.json{background:#080b10;border:1px solid var(--line);padding:12px 14px;borde
 @media(max-width:560px){.login .hero{padding:26px 24px;gap:16px}.login .hero .brand b{font-size:18px}.login .hero .tag{font-size:10px;letter-spacing:.08em}.login .hero .product-description{font-size:12px}.login .form{padding:28px 24px}.find-search{flex-basis:100%}.find-search .search{max-width:none}.ph2{flex-wrap:wrap}.ph2 .hint{overflow-wrap:anywhere}}
 .side-close{display:none;margin-left:auto}
 @media(max-width:960px){.side-close{display:inline-grid}}
+.admin-filter label,.admin-user-form label{display:grid;gap:4px;min-width:170px;color:var(--tx2);font-size:12px}
+.admin-user-form label{flex:1 1 190px}
+.admin-detail summary{cursor:pointer;color:var(--acc2);font-size:12px;white-space:nowrap}
+.admin-detail pre{max-width:min(65vw,520px);max-height:240px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;color:var(--tx2);font:11px/1.5 var(--mono)}
+.tw:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+.admin-pagination>div{gap:8px}
+@media(max-width:560px){.admin-filter label,.admin-user-form label{flex:1 1 100%;min-width:0}.admin-detail pre{max-width:70vw}.admin-pagination{align-items:flex-start}.admin-pagination>div{width:100%;justify-content:space-between}}

@@ -15,7 +15,9 @@ class JsonFormatter(logging.Formatter):
 
 def health(db):
     try:db.execute(text('SELECT 1'))
-    except Exception:return {'status':'degraded','database':'unavailable'}
+    except Exception:
+        logging.getLogger("asivm.health").exception("health database check failed")
+        return {'status':'degraded','database':'unavailable'}
     result={'status':'ok','database':'ok','time':iso(now())}
     for key,enabled in [('scheduler',settings.scheduler_enabled),('worker',settings.worker_enabled)]:
         row=db.get(Setting,key+'_heartbeat')

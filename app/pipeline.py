@@ -31,7 +31,8 @@ def _hash(source_id, ids, attrs, observed_at):
     return hashlib.sha256(blob.encode()).hexdigest()
 
 
-def receive(db: Session, source: Source | None, raws: list, raw_ref=None, commit=True):
+def receive(db: Session, source: Source | None, raws: list, raw_ref=None, commit=True,
+            audit_actor=None, audit_request=None):
     """Persist raw observations (status=received). Returns list[Observation]."""
     out = []
     verified = source.verified if source else True
@@ -58,6 +59,10 @@ def receive(db: Session, source: Source | None, raws: list, raw_ref=None, commit
         db.add(obs)
         out.append(obs)
     db.flush()
+    if audit_actor is not None:
+        from .security import audit
+        audit(db, audit_actor, "observation.submit", f"source:{source.id if source else 0}",
+              {"count": len(out)}, audit_request)
     if commit:
         db.commit()
     return out
@@ -175,8 +180,8 @@ def process(db: Session, obs: Observation) -> dict:
     return summary
 
 
-def ingest(db: Session, source: Source | None, raws: list, raw_ref=None) -> dict:
-    obs_list = receive(db, source, raws, raw_ref)
+def ingest(db: Session, source: Source | None, raws: list, raw_ref=None, audit_actor=None, audit_request=None) -> dict:
+    obs_list = receive(db, source, raws, raw_ref, audit_actor=audit_actor, audit_request=audit_request)
     # process oldest-first so history is built chronologically
     obs_list.sort(key=lambda o: (o.observed_at, o.id))
     counts = {"received": len(obs_list), "processed": 0, "unresolved": 0, "duplicates": 0, "rejected": 0,

@@ -4,7 +4,8 @@
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = v => String(v ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-const S = { token: null, user: null, ai: false, aiBusy: false, hist: [], tab: {}, ctx: {}, rid: 0, route: "", sort: {}, q: {}, int: { sel: null, fb: {} }, gsel: null };
+const S = { token: null, user: null, ai: false, aiBusy: false, hist: [], tab: {}, ctx: {}, rid: 0, route: "", sort: {}, q: {}, int: { sel: null, fb: {} }, gsel: null,
+  admin: { userPage: 1, userQuery: "", auditPage: 1, auditUser: "", auditAction: "" } };
 try { S.token = sessionStorage.getItem("t"); S.user = JSON.parse(sessionStorage.getItem("u") || "null"); } catch (e) {}
 const NAV = [
   ["Monitor", ["overview", "queue", "assets", "findings", "infrastructure"]],
@@ -24,9 +25,11 @@ async function api(path, opt = {}) {
   try { r = await fetch("/api" + path, o); } catch (e) { throw new Error("Cannot reach the DEEPSIGHT server. Check your connection and try again."); }
   if (r.status === 401 && path !== "/auth/login") { if (token === S.token) logout(); throw new Error("Your session expired. Please sign in again."); }
   if (!r.ok) {
-    let d = ""; try { d = (await r.json()).detail; } catch (e) {}
+    let payload = {}; try { payload = await r.json(); } catch (e) {}
+    let d = payload.detail || "";
     if (Array.isArray(d)) d = d.map(x => (x && x.msg) ? `${(x.loc || []).slice(1).join(".") || "input"}: ${x.msg}` : JSON.stringify(x)).join("; ");
-    throw new Error(typeof d === "string" && d ? d : (d ? JSON.stringify(d) : r.statusText));
+    const message = typeof d === "string" && d ? d : (d ? JSON.stringify(d) : r.statusText);
+    throw new Error(payload.request_id ? `${message} (request ${payload.request_id})` : message);
   }
   return opt.raw ? r : r.json();
 }
@@ -115,7 +118,7 @@ function table(cols, rows, rowLink, opt = {}) {
   const th = cols.map((c, i) => { const o = typeof c === "string" ? { h: c } : c; const s = opt.sort && o.key !== undefined ? S.sort[opt.sort.id] : null;
     return `<th class="${esc(o.cls || "")} ${s && s.i === i ? "sorted" : ""}" ${o.key !== undefined && opt.sort ? `data-sort="${i}" data-tb="${esc(opt.sort.id)}" tabindex="0" aria-sort="${s && s.i === i ? (s.dir < 0 ? "descending" : "ascending") : "none"}"` : ""}>${esc(o.h)}${o.key !== undefined && opt.sort ? `<span class="ar">${s && s.i === i && s.dir < 0 ? "↓" : "↑"}</span>` : ""}</th>`; }).join("");
   const body = rows.map(r => `<tr class="${rowLink ? "row" : ""}" ${rowLink ? `data-go="${esc(rowLink(r))}" tabindex="0"` : ""}>${r.cells.map(c => `<td>${c}</td>`).join("")}</tr>${r.after || ""}`).join("");
-  return `<div class="tw"><table class="t"><thead><tr>${th}</tr></thead><tbody>${body || `<tr><td colspan="${cols.length}">${opt.empty || empty("search", "No records")}</td></tr>`}</tbody></table></div>`;
+  return `<div class="tw" role="region" aria-label="Scrollable table" tabindex="0"><table class="t"><thead><tr>${th}</tr></thead><tbody>${body || `<tr><td colspan="${cols.length}">${opt.empty || empty("search", "No records")}</td></tr>`}</tbody></table></div>`;
 }
 // client-side sortable/filterable table (data comes from the existing API call; sorting never changes the request)
 const TBL = {};
@@ -205,7 +208,8 @@ function confirmDialog({ title, message, confirm = "Confirm", danger = false }) 
 // ================================================================ 4. shell, login, assistant, router
 function logout() {
   for (const close of [...modalClosers]) close();
-  Object.assign(S, { token: null, user: null, hist: [], ai: false, aiBusy: false, tab: {}, ctx: {}, route: "", sort: {}, q: {}, int: { sel: null, fb: {} }, gsel: null });
+  Object.assign(S, { token: null, user: null, hist: [], ai: false, aiBusy: false, tab: {}, ctx: {}, route: "", sort: {}, q: {}, int: { sel: null, fb: {} }, gsel: null,
+    admin: { userPage: 1, userQuery: "", auditPage: 1, auditUser: "", auditAction: "" } });
   for (const key of Object.keys(TBL)) delete TBL[key];
   try { sessionStorage.removeItem("t"); sessionStorage.removeItem("u"); } catch (e) {}
   render();
@@ -537,16 +541,43 @@ P.reports = async m => {
 };
 // ---- administration
 const kvTree = (o, d = 0) => `<div class="kv">${Object.entries(o || {}).map(([k, v]) => `<div>${esc(human(k))}</div><div>${v && typeof v === "object" ? (Array.isArray(v) ? esc(JSON.stringify(v)) : kvTree(v, d + 1)) : typeof v === "boolean" ? badge(v ? "yes" : "no", v ? "ok" : "neutral") : esc(v ?? "–")}</div>`).join("")}</div>`;
+function adminPager(kind, data) {
+  const pages = Math.max(1, Math.ceil(data.total / data.size)), page = data.page;
+  return `<nav class="pagination admin-pagination" aria-label="${kind} pages"><span>${data.total ? `${(page - 1) * data.size + 1}–${Math.min(page * data.size, data.total)} of ${data.total}` : "0 results"}</span><div><button class="btn sm" data-act="admin-page" data-list="${kind}" data-page="${page - 1}" ${page <= 1 ? "disabled" : ""}>Previous</button><span>Page ${page} of ${pages}</span><button class="btn sm" data-act="admin-page" data-list="${kind}" data-page="${page + 1}" ${page >= pages ? "disabled" : ""}>Next</button></div></nav>`;
+}
 P.admin = async m => {
   const t = ADMIN() ? (S.tab.admin || "system") : "system"; let body = "";
   if (t === "system") {
-    const s = await api("/system/status").catch(e => null);
-    body = s ? pb(`<div class="pills" style="margin-bottom:12px">${badge("API " + s.api, s.api === "ok" ? "ok" : "error")}${badge("Database " + s.database + (s.database_engine ? " (" + s.database_engine + ")" : ""), s.database === "ok" ? "ok" : "error")}${badge(`Integrations ${s.integrations?.total ?? "–"} · unhealthy ${s.integrations?.unhealthy ?? "–"}`, s.integrations?.unhealthy ? "warn" : "ok")}</div>${kvTree(s)}${ADMIN() ? '<div class="fbar" style="margin-top:14px"><button class="btn" data-act="sweep">Lifecycle sweep</button></div>' : ""}`) : pb(callout("info", "System status is available to administrators and managers."));
+    const s = await api("/system/status");
+    body = pb(`<div class="pills" style="margin-bottom:12px">${badge("API " + s.api, s.api === "ok" ? "ok" : "error")}${badge("Database " + s.database + (s.database_engine ? " (" + s.database_engine + ")" : ""), s.database === "ok" ? "ok" : "error")}${badge(`Integrations ${s.integrations?.total ?? "–"} · unhealthy ${s.integrations?.unhealthy ?? "–"}`, s.integrations?.unhealthy ? "warn" : "ok")}</div>${kvTree(s)}${ADMIN() ? '<div class="fbar" style="margin-top:14px"><button class="btn" data-act="sweep">Lifecycle sweep</button></div>' : ""}`);
   }
-  if (t === "users") { const u = await api("/users"); body = table(["User", "Role", "Active", "Last login"], u.map(x => ({ cells: [`<span class="primary">${esc(x.username)}</span>`, badge(x.role, "neutral"), x.active ? badge("active", "ok") : badge("disabled", "neutral"), x.last_login ? when(x.last_login) : '<span class="mut">never</span>'] }))) + `<div class="sect" style="padding:0 16px">Create user</div>` + pb(`<form class="fbar" id="uf" style="margin:0"><input name="u" placeholder="Username (3–64: letters, digits, _ . @ -)" required minlength="3" maxlength="64" pattern="[A-Za-z0-9_.@\\-]+" aria-label="Username"><input name="p" type="password" placeholder="Password (12+ characters)" required minlength="12" maxlength="256" aria-label="Password"><select name="r" aria-label="Role"><option>readonly</option><option>manager</option><option>analyst</option><option>administrator</option></select><button class="btn pri">${ic("plus", "sm")}Create user</button></form>`); }
-  if (t === "audit") { const a = await api("/audit?limit=150"); body = table(["Time", "User", "Action", "Resource", "Detail"], a.map(x => ({ cells: [`<span class="nowrap" title="${ts(x.ts)} UTC">${ts(x.ts)}</span>`, esc(x.user), `<span class="badge neutral">${esc(x.action)}</span>`, `<span class="mono">${esc(x.resource)}</span>`, `<span class="mut mono" title="${esc(JSON.stringify(x.detail))}">${esc(JSON.stringify(x.detail).slice(0, 120))}</span>`] }))); }
-  m.innerHTML = ph("Administration", "System health, users and the audit trail.") + `<div class="tabs">${(ADMIN() ? ["system", "users", "audit"] : ["system"]).map(x => `<button data-tab="admin:${x}" class="${x === t ? "on" : ""}">${x}</button>`).join("")}</div>${panel("", body)}`;
+  if (t === "users") {
+    const state = S.admin, p = new URLSearchParams({ page: state.userPage, size: 25, q: state.userQuery });
+    const result = await api("/users?" + p);
+    body = pb(`<form class="fbar admin-filter" id="users-filter"><label>Search username<input name="q" value="${esc(state.userQuery)}" maxlength="64" aria-label="Search users by username"></label><button class="btn">Apply</button><button class="btn ghost" type="button" data-act="admin-reset-filter" data-list="users">Clear</button></form>`) +
+      table(["User", "Role", "Active", "Last login", "Created"], result.items.map(x => ({ cells: [
+        `<span class="primary">${esc(x.username)}</span>`, badge(x.role, "neutral"),
+        x.active ? badge("active", "ok") : badge("disabled", "neutral"),
+        x.last_login ? when(x.last_login) : '<span class="mut">never</span>', x.created_at ? when(x.created_at) : '<span class="mut">–</span>'] }))) +
+      adminPager("users", result, "userPage") +
+      `<div class="sect" style="padding:0 16px">Create user</div>` +
+      pb(`<form class="fbar admin-user-form" id="uf" style="margin:0"><label>Username<input name="u" placeholder="3–64 characters" required minlength="3" maxlength="64" pattern="[A-Za-z0-9_.@\\-]+" autocomplete="off"></label><label>Temporary password<input name="p" type="password" placeholder="12+ characters" required minlength="12" maxlength="256" autocomplete="new-password"></label><label>Role<select name="r"><option>readonly</option><option>manager</option><option>analyst</option><option>administrator</option></select></label><button class="btn pri">${ic("plus", "sm")}Create user</button></form>`);
+  }
+  if (t === "audit") {
+    const state = S.admin, p = new URLSearchParams({ page: state.auditPage, size: 25, user: state.auditUser, action: state.auditAction });
+    const result = await api("/audit?" + p);
+    body = pb(`<form class="fbar admin-filter" id="audit-filter"><label>Actor<input name="user" value="${esc(state.auditUser)}" maxlength="64"></label><label>Action prefix<input name="action" value="${esc(state.auditAction)}" maxlength="64"></label><button class="btn">Apply</button><button class="btn ghost" type="button" data-act="admin-reset-filter" data-list="audit">Clear</button></form>`) +
+      table(["Time", "User", "Action", "Resource", "Details"], result.items.map(x => {
+        const detail = JSON.stringify(x.detail ?? {}, null, 2);
+        return { cells: [`<span class="nowrap" title="${ts(x.ts)} UTC">${ts(x.ts)}</span>`, esc(x.user),
+          `<span class="badge neutral">${esc(x.action)}</span>`, `<span class="mono">${esc(x.resource)}</span>`,
+          `<details class="admin-detail"><summary>View details</summary><pre>${esc(detail)}</pre></details>`] };
+      })) + adminPager("audit", result, "auditPage");
+  }
+  m.innerHTML = ph("Administration", "System health, users and the audit trail.") + `<div class="tabs" role="tablist" aria-label="Administration">${(ADMIN() ? ["system", "users", "audit"] : ["system"]).map(x => `<button role="tab" aria-selected="${x === t}" data-tab="admin:${x}" class="${x === t ? "on" : ""}">${x}</button>`).join("")}</div>${panel("", body)}`;
   const uf = $("#uf", m); if (uf) uf.onsubmit = async e => { e.preventDefault(); const f = new FormData(uf); try { await api("/users", { method: "POST", body: { username: f.get("u"), password: f.get("p"), role: f.get("r") } }); toast("User created", "ok"); render(); } catch (x) { toast(x.message, "err"); } };
+  const userFilter = $("#users-filter", m); if (userFilter) userFilter.onsubmit = e => { e.preventDefault(); S.admin.userQuery = new FormData(userFilter).get("q").trim(); S.admin.userPage = 1; render(); };
+  const auditFilter = $("#audit-filter", m); if (auditFilter) auditFilter.onsubmit = e => { e.preventDefault(); const f = new FormData(auditFilter); S.admin.auditUser = f.get("user").trim(); S.admin.auditAction = f.get("action").trim(); S.admin.auditPage = 1; render(); };
 };
 
 // ================================================================ 6. integrations
@@ -765,6 +796,16 @@ document.addEventListener("click", async e => {
     if (d.act === "ai") { e.preventDefault(); S.ai = !S.ai; render(); return; }
     if (d.act === "menu") { const sh = $("#shell"); sh?.classList.toggle("nav-open"); syncNavigation(); if (sh?.classList.contains("nav-open")) $(".side-close").focus(); else $(".mtop [data-act=menu]").focus(); return; }
     if (d.act === "logout") { e.preventDefault(); logout(); return; }
+    if (d.act === "admin-page") {
+      if (d.list === "users") S.admin.userPage = Math.max(1, +d.page);
+      if (d.list === "audit") S.admin.auditPage = Math.max(1, +d.page);
+      await render(); return;
+    }
+    if (d.act === "admin-reset-filter") {
+      if (d.list === "users") { S.admin.userQuery = ""; S.admin.userPage = 1; }
+      if (d.list === "audit") { S.admin.auditUser = ""; S.admin.auditAction = ""; S.admin.auditPage = 1; }
+      await render(); return;
+    }
     if (d.act === "retry") { render(); return; }
     if (d.act === "pw") { const i = $("#lp"); i.type = i.type === "password" ? "text" : "password"; t.innerHTML = ic(i.type === "password" ? "eye" : "eyeoff"); t.setAttribute("aria-label", i.type === "password" ? "Show password" : "Hide password"); return; }
     if (d.an) { const [id, st] = d.an.split(":"); await busy(t, async () => { await api("/anomalies/" + id, { method: "PATCH", body: { status: st } }); done("Anomaly updated: " + human(st)); }); return; }
@@ -803,6 +844,21 @@ document.addEventListener("change", async e => {
 document.addEventListener("input", e => { const t = e.target; if (t.dataset && t.dataset.tbq) { S.q[t.dataset.tbq] = t.value; const el = $("#tb-" + t.dataset.tbq); if (el) el.innerHTML = stableInner(t.dataset.tbq); } });
 window.addEventListener("hashchange", render);
 window.addEventListener("resize", syncNavigation);
+window.addEventListener("focus", async () => {
+  if (!S.token || S.restoring || S.refreshingUser) return;
+  const token = S.token;
+  S.refreshingUser = true;
+  try {
+    const user = await api("/auth/me");
+    if (token !== S.token) return;
+    const changed = user.username !== S.user?.username || user.role !== S.user?.role;
+    S.user = user;
+    try { sessionStorage.setItem("u", JSON.stringify(user)); } catch (e) {}
+    if (changed) render();
+  } catch (e) {
+    if (token !== S.token) toast(e.message, "warn");
+  } finally { S.refreshingUser = false; }
+});
 async function boot() {
   if (!S.token) return render();
   $("#app").innerHTML = `<div class="page"><div class="loadmsg" role="status"><span class="spin"></span>Restoring your session…</div></div>`;

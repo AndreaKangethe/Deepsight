@@ -5,6 +5,7 @@ import threading
 import time
 from collections import defaultdict, deque
 from datetime import timedelta
+from threading import RLock
 
 import jwt
 from cryptography.fernet import Fernet, InvalidToken
@@ -25,6 +26,7 @@ ROLE_DESCRIPTIONS = {
     "readonly": "Views authorized information without modifying platform records.",
 }
 _ITER = 210_000
+ADMIN_USER_LOCK = RLock()
 
 
 def hash_password(pw: str) -> str:
@@ -44,7 +46,8 @@ def verify_password(pw: str, stored: str) -> bool:
 
 def make_token(user: User) -> str:
     exp = now() + timedelta(minutes=settings.token_ttl_minutes)
-    return jwt.encode({"sub": user.username, "role": user.role, "exp": exp}, settings.secret_key, algorithm="HS256")
+    return jwt.encode({"sub": user.username, "role": user.role, "sv": user.session_version,
+                       "exp": exp}, settings.secret_key, algorithm="HS256")
 
 
 _fernet = Fernet(settings.fernet_key)
@@ -81,7 +84,7 @@ def current_user(request: Request, cred: HTTPAuthorizationCredentials = Depends(
     except jwt.PyJWTError:
         raise HTTPException(401, "Invalid or expired token")
     user = db.query(User).filter(User.username == payload.get("sub")).first()
-    if not user or not user.active:
+    if not user or not user.active or payload.get("sv") != user.session_version:
         raise HTTPException(401, "User disabled or unknown")
     request.state.user = user.username
     return user
@@ -106,8 +109,27 @@ ANY = tuple(ROLES)
 def audit(db: Session, user, action: str, resource: str = "", detail: dict | None = None, request: Request | None = None):
     name = user.username if hasattr(user, "username") else (user or "system")
     ip = request.client.host if request is not None and request.client else None
-    db.add(AuditLog(user=name, action=action, resource=resource, detail=detail or {}, ip=ip))
-    db.commit()
+    db.add(AuditLog(user=name, action=action, resource=resource, detail=safe_audit_detail(detail or {}), ip=ip))
+
+
+_AUDIT_SECRET_KEYS = {"pwhash", "authorization", "secretsenc"}
+
+
+def safe_audit_detail(value):
+    if isinstance(value, dict):
+        return {key: ("[redacted]" if _audit_key_is_secret(key) else safe_audit_detail(item))
+                for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [safe_audit_detail(item) for item in value]
+    return value
+
+
+def _audit_key_is_secret(key):
+    normalized = "".join(char for char in str(key).lower() if char.isalnum())
+    return normalized in _AUDIT_SECRET_KEYS or (
+        normalized != "passwordchanged" and
+        any(term in normalized for term in ("password", "secret", "credential", "authorization", "token", "apikey"))
+    )
 
 
 class RateLimiter:
