@@ -1,4 +1,5 @@
 """DEEPSIGHT application entrypoint: FastAPI app, bootstrap, scheduler, security headers, static UI."""
+import hashlib
 import logging
 import os
 import secrets
@@ -9,7 +10,7 @@ from contextlib import asynccontextmanager
 from datetime import timedelta
 
 from fastapi import FastAPI, Request
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import exc as sa_exc
 from sqlalchemy import text
@@ -31,6 +32,8 @@ for handler in logging.getLogger().handlers:
     handler.setFormatter(JsonFormatter())
 log = logging.getLogger("asivm")
 STATIC = os.path.join(os.path.dirname(__file__), "static")
+with open(os.path.join(STATIC, "app.js"), "rb") as f:
+    APP_JS_VERSION = hashlib.sha256(f.read()).hexdigest()[:16]
 _stop = threading.Event()
 
 
@@ -267,7 +270,10 @@ app.mount("/static", StaticFiles(directory=STATIC), name="static")
 
 @app.get("/", include_in_schema=False)
 def index():
-    return FileResponse(os.path.join(STATIC, "index.html"), headers={"Cache-Control": "no-cache"})
+    with open(os.path.join(STATIC, "index.html"), encoding="utf-8") as f:
+        html = f.read()
+    html = html.replace('src="/static/app.js"', f'src="/static/app.js?v={APP_JS_VERSION}"')
+    return HTMLResponse(html, headers={"Cache-Control": "no-cache"})
 
 
 
