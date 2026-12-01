@@ -1,4 +1,7 @@
 """Normal startup and ingestion remain useful without a separate presentation interface."""
+import hashlib
+from pathlib import Path
+
 from fastapi.testclient import TestClient
 import pytest
 from sqlalchemy import create_engine
@@ -69,11 +72,14 @@ def test_internal_presentation_routes_are_not_exposed(platform):
         assert client.post(path, json={}).status_code == 404
 
 
-def test_app_script_is_revalidated_after_deploy(platform):
+def test_index_uses_content_fingerprinted_app_script(platform):
     client, _, _ = platform
-    response = client.get("/static/app.js")
+    response = client.get("/")
     assert response.status_code == 200
     assert response.headers["cache-control"] == "no-cache"
+    script_path = Path(__file__).resolve().parents[1] / "app" / "static" / "app.js"
+    version = hashlib.sha256(script_path.read_bytes()).hexdigest()[:16]
+    assert f'<script src="/static/app.js?v={version}"></script>' in response.text
 
 
 def test_normal_import_enriches_inventory_and_records_a_run(platform):
