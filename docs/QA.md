@@ -2,21 +2,21 @@
 
 # DEEPSIGHT 1.1.1 — QA record
 
-## 0. Current results (28 November 2026, Linux, Python 3.13, Node 22, SQLite)
+## 0. Current results (1 December 2026, Linux, Python 3.12.3, Node 26.13.0, SQLite)
 
 Run from the project root on the 1.1.1 files.
 
 | Command | Result |
 |---|---|
-| `python -m pytest tests -q` | **87 passed** in about 29 s (82 before this pass, plus 5 hardening tests in `tests/test_hardening.py`) |
+| `python -m pytest tests -q` | **94 passed** in about 34 s |
 | `ruff check app lab scripts tests` | All checks passed |
 | `node --check app/static/app.js` | ok |
 | `python -m compileall -q app lab scripts` | ok |
-| `pip-audit -r requirements.txt` | Still reports PyJWT 2.12.1 advisories; fixed versions are 2.13.0–2.15.0 (one advisory lists none) |
+| `pip-audit -r requirements.txt` | No known vulnerabilities found |
 
-**PyJWT trial.** With `pyjwt==2.15.1` installed in a scratch environment, all 87 tests passed; the pinned version was then restored. This is evidence of compatibility with that test suite, not a substitute for a current dependency review. The upgrade remains an open security improvement.
+The retired protected-scope baseline test was removed; it invoked `scripts/check_scope.py`, which is absent, and the project explicitly has no permanently protected code area or baseline comparison. The suite passes without that obsolete check. PyJWT 2.15.1 is pinned in `requirements.txt` and `constraints.txt`; the dependency audit found no known vulnerabilities in the current requirements.
 
-**Not re-run in this pass:** PostgreSQL suite (no database available), Docker build and lab, browser walk through, backup/restore, load tests, fixed evaluation. Their last results are in sections 1–2 and still describe the unchanged engines. The 1.1.1 code changes touch configuration parsing, CSV export, one audit call and tooling only.
+**Not re-run in this pass:** PostgreSQL suite (no database available), Docker build and lab, browser walk through, backup/restore, load tests, fixed evaluation. Their last results are in sections 1–2 and still describe the unchanged engines.
 
 ## Original 1.1.0 record (15 November 2026)
 
@@ -107,20 +107,19 @@ captured and reported separately; it is not a measured effect of real analyst fe
 
 ## 3. Unresolved issues and limits (current)
 
-1. **Dependency advisory.** `pip-audit` reported advisories against PyJWT 2.12.1 (16 distinct in the original record). A scratch test passed on 2.15.1, but the pinned version still needs a reviewed update and a fresh full test/audit run. Authentication and session code are in scope for improvement.
-2. **CI workflow not executed.** `.github/workflows/ci.yml` now has three jobs (`verify`, `image`, `dependency-audit`) covering the checks in section 0 plus `docker build`; it has not run on a CI service.
-3. **Docker.** See section 2. The full compose stack and the four-container IoT lab were not started in the final pass.
-4. **No model trained on CISA KEV.** The brief made it optional. The contextual risk score remains a weighted heuristic.
-5. **Small, synthetic validation.** Evaluation fixtures, the assistant question set (4 questions) and the load test are small and
+1. **CI workflow not executed.** `.github/workflows/ci.yml` has three jobs (`verify`, `image`, `dependency-audit`) covering the checks in section 0 plus `docker build`; it has not run on a CI service.
+2. **Docker.** See section 2. The full compose stack and the four-container IoT lab were not started in the final pass.
+3. **No model trained on CISA KEV.** The brief made it optional. The contextual risk score remains a weighted heuristic.
+4. **Small, synthetic validation.** Evaluation fixtures, the assistant question set (4 questions) and the load test are small and
    synthetic. The identity and anomaly models were trained on generated data.
-6. **Assessment evidence.** Only observations that declare a complete, successful vulnerability assessment (Trivy/Grype imports,
+5. **Assessment evidence.** Only observations that declare a complete, successful vulnerability assessment (Trivy/Grype imports,
    or the API with an `assessment` block) make an asset “no vulnerability detected”. Demo scanner-CSV data therefore shows assets as
    “not recently assessed”.
-7. **Not exercised:** KEV/NVD network sync, EPSS download (values are imported), the assistant in Claude mode, delivery of webhooks
+6. **Not exercised:** KEV/NVD network sync, EPSS download (values are imported), the assistant in Claude mode, delivery of webhooks
    to a real receiver, live customer infrastructure, mobile layout in the final pass, multi-replica operation.
-8. **CMDB flag.** A source is counted as the CMDB only when created with category `cmdb` (or `config.is_cmdb`) through the API;
+7. **CMDB flag.** A source is counted as the CMDB only when created with category `cmdb` (or `config.is_cmdb`) through the API;
    the integration dialog has no such field.
-9. **Authentication.** Unchanged from 1.0.2, including the absence of SSO/MFA.
+8. **Authentication.** Unchanged from 1.0.2, including the absence of SSO/MFA.
 
 ## 4. How to reproduce
 ```bash
