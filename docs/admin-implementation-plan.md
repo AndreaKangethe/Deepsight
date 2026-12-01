@@ -1,11 +1,11 @@
 # Administration hardening implementation plan
 
-**Status:** Proposed; planning only. No application changes are included in this document.
+**Status:** Implemented on 2026-12-01. This file records the original plan and the delivered behavior.
 **Scope:** Administrator account lifecycle, audit integrity and coverage, operational error exposure, list usability, and responsive verification.
 
-This plan describes changes to the current DEEPSIGHT prototype. It is not a statement that these changes are already implemented.
+These changes harden the existing DEEPSIGHT prototype; they do not add SSO, MFA, or tamper-proof audit storage.
 
-## 1. Current-state verification
+## 1. Current state at plan creation
 
 The current application has four roles: `administrator`, `analyst`, `manager`, and `readonly`. The API authorizes user creation, user listing, user updates, and audit-log reads to administrators. System status is available to administrators and managers. The browser administration page currently has System, Users, and Audit tabs for administrators; users and audit records are fetched as bounded lists without pagination controls.
 
@@ -17,13 +17,13 @@ Relevant implementation:
 - `app/static/app.js`: administration tabs, user creation form, and audit table.
 - `tests/test_asivm.py` and `tests/test_presentation_interface.py`: existing authentication, role boundary, and health behavior coverage.
 
-### Findings to address
+### Findings and resolutions
 
-1. **Last administrator protection:** an administrator cannot demote or disable their own account, but can change or disable another administrator without checking whether that would leave zero active administrators.
-2. **Audit completeness and transaction boundary:** the audit helper commits independently. A business mutation and its audit event are therefore not necessarily atomic; a failure between the two commits can leave an unaudited change. Coverage is also not a complete record of security-relevant changes.
-3. **Session lifecycle:** changing a password does not revoke already-issued JWTs. Authorization resolves the current user from the database, but an already-open browser can keep displaying role-dependent UI based on stale client-side state.
-4. **Operational exposure:** `/api/health` is unauthenticated. Error-response behavior should be reviewed so database, integration, or internal exception details are not exposed to clients.
-5. **Usability and verification gaps:** operational lists are capped or unpaginated, and mobile layouts have not been verified.
+1. **Last administrator protection:** account updates now serialize through a process lock, re-check the acting administrator after waiting, and lock active administrator rows where supported. A role/active-state change that would remove the last active administrator is rejected.
+2. **Audit completeness and transaction boundary:** the audit helper no longer commits. Covered API mutations commit the audit row with the business change; manual observation submissions record their audit event with the durable receive transaction, and collection/import completion records share the completion transaction. Sensitive detail keys are recursively redacted.
+3. **Session lifecycle:** JWTs contain a per-user session version. Password, role, or active-state updates increment it and revoke existing tokens. The browser refreshes identity on window focus; a revoked session returns to sign-in.
+4. **Operational exposure:** public `/api/health` now returns only readiness status. Unexpected exceptions are logged with a request ID and return a generic response; integration, collection, job, webhook, and observation error fields no longer return raw exception text.
+5. **Usability and verification gaps:** user and audit lists now have bounded server pagination and filters; the admin UI has page controls, detail disclosure, accessible tabs, and narrow-screen layout refinements.
 
 ## 2. Goals and non-goals
 
@@ -44,44 +44,42 @@ Relevant implementation:
 - Making the audit log tamper-proof against database administrators or providing a SIEM export.
 - Changing unrelated asset, integration, or analyst workflows.
 
-## 3. Proposed API and behavior
+## 3. Implemented API and behavior
 
-Keep the existing user-management routes and response semantics where possible:
-
-| Route | Current behavior | Planned behavior |
+| Route | Implemented behavior |
 |---|---|---|
-| `GET /api/users` | Administrator-only, returns every user. | Keep administrator-only; add validated `page` and `size` parameters and a stable ordering. Return `{total, page, size, items}`. |
-| `POST /api/users` | Administrator-only user creation. | Preserve validation and `201`; write the audit event in the same transaction as the user row. Never record the submitted password or password hash. |
-| `PATCH /api/users/{uid}` | Administrator-only role, active-state, and password updates; prevents self-demotion/disable. | Preserve the self-protection; reject a demotion or disable that would leave zero active administrators. Audit the changed fields, not secret values. |
-| `GET /api/audit` | Administrator-only, `limit` up to 1000 with optional user/action filters. | Add validated `page` and `size` pagination, stable newest-first ordering, and retain useful filters. Return `{total, page, size, items}`. |
-| `GET /api/health` | Unauthenticated readiness result. | Decide and document the intended deployment contract. Keep only minimal readiness details public if required by probes; protect or reduce operational detail. |
-| Error responses | Normal framework/route errors may be visible to clients. | Return stable, non-sensitive client messages for unexpected server errors; retain diagnostic details in server-side logs with request correlation where available. Do not mask expected validation or authorization errors. |
+| `GET /api/users` | Administrator-only; supports `page`, `size` (1–200), and a literal username substring filter `q`; stable ID ordering; returns `{total, page, size, items}` and clamps out-of-range pages. |
+| `POST /api/users` | Administrator-only; preserves validation and `201`; commits the user and audit row together and never records password material. |
+| `PATCH /api/users/{uid}` | Administrator-only; preserves self-demotion/disable protection, rejects last-active-administrator removal, and increments the session version when role, active status, or password changes. |
+| `GET /api/audit` | Administrator-only; supports newest-first `page`/`size` (1–200), actor and action-prefix filters, and returns `{total, page, size, items}`. The legacy `limit` query parameter remains as an alias for `size`; clients must consume the paginated envelope. |
+| `GET /api/health` | Remains unauthenticated for readiness probes, but returns only `{"status": "ok"}` or `{"status": "degraded"}` with the corresponding 200/503 status. |
+| Unexpected errors | Return a generic 500 response with a correlation ID. Diagnostic stack details stay in server logs; expected validation and authorization errors retain their existing status and safe message. |
 
-### Last-administrator invariant
+### Last-administrator invariant and transaction boundaries
 
-Perform the check and update in one database transaction. When a request would change an active administrator into a non-administrator or inactive user, count active administrators after the proposed change; reject the mutation if the count would be zero. Concurrent administrator updates must not bypass the invariant: use the repository's supported database locking/transaction strategy, and cover the chosen strategy with a concurrency-oriented test where feasible.
+The user-update path revalidates the actor after serializing the mutation, locks active administrator rows on databases that support row locks, and checks the proposed state before committing. This complements the existing single-application-replica deployment constraint and prevents concurrent updates in the supported deployment model from removing every active administrator.
 
-The invariant applies to all supported paths that update user role or active status, including self-service and administrative updates. User creation as administrator is still allowed. No user deletion route is introduced by this plan.
+User, integration, intelligence, settings, investigation, finding, and other covered request mutations stage audit entries in the same SQLAlchemy transaction. Password hashes, credentials, tokens, and secret-bearing keys are redacted recursively. Password, role, and active-state changes revoke existing sessions through the session version. Existing tokens that lack the new claim require the user to sign in again after migration.
 
 ### Password/session invalidation
 
-Add a per-user session version (or equivalent revocation value) to the user record and issued token. On password change, increment the version in the same transaction. Authentication must reject tokens whose version no longer matches the current user record. Existing role checks must continue to use the current database user, not trust a role claim from the token.
+The `users.session_version` field is added by schema migration 3 and included as the `sv` claim in issued JWTs. Authentication rejects missing or stale versions and continues to authorize against the current database user. Updating a user's password, role, or active status increments the version.
 
-Refresh `/api/auth/me` when the browser regains focus or receives an authorization failure, and update role-dependent navigation/UI from the refreshed response. Avoid putting the user's password or any credential material in browser storage.
+The browser refreshes `/api/auth/me` on window focus, and existing 401 handling clears revoked sessions. Passwords and credential material are not stored in browser session state.
 
 ### Audit transaction and event policy
 
-Refactor the audit helper so it can add an event to the caller's transaction without committing it. For each covered mutation, commit the data change and audit row together; on failure, roll both back. Do not silently drop audit failures.
+The audit helper stages entries without committing. Covered mutations commit the data change and audit row together; on failure, the transaction is rolled back. Audit insertion errors are not silently ignored.
 
-Define a small, stable event vocabulary and minimum event fields: timestamp, actor, action, resource, outcome where relevant, and request source where available. At minimum, cover successful and failed authentication, user creation/update, password change, role/active-state change, and the existing security-relevant administrative mutations identified during implementation. Failed login events must not expose submitted passwords. User update events must not include passwords, password hashes, tokens, or integration secrets.
+Recorded events include successful/failed authentication; user create/update; asset, observation, identity, finding, investigation, relationship, integration, and report activity; integration collection/import/test/queue; intelligence sync/import/rematch; lifecycle/reassessment; settings; and webhook dispatch. Entries include the actor, action, resource, timestamp, and request IP when available. Sensitive nested keys are recursively redacted; login failures never include submitted passwords.
 
 ## 4. UI specification
 
-- **Users tab:** server-paginated table with total count, page controls, and clear empty/loading/error states. Keep role and active-state labels readable; show last login and creation time if space allows.
-- **User creation:** retain username/password/role validation and success/error feedback. Never echo the password in errors or audit content.
-- **Audit tab:** server-paginated newest-first table, filters for actor and action, visible total/page information, and a detail view that safely renders structured event details. Do not inject event JSON as HTML.
-- **Session freshness:** refresh current-user data when returning to an open tab; if access is revoked, clear local session state and return to sign-in.
-- **Responsive behavior:** at narrow widths, tables must remain usable via deliberate horizontal scrolling or a compact row layout; forms and page controls must fit without overlapping or clipping. Keep controls keyboard accessible and label filters.
+- **Users tab:** server-paginated table with total count, page controls, username search, role/active labels, last login, and creation time.
+- **User creation:** retains username/password/role validation and success/error feedback; credentials are not echoed.
+- **Audit tab:** newest-first pages, actor/action filters, total/page information, and escaped structured detail disclosure.
+- **Session freshness:** refreshes current-user data on focus; revoked sessions return to sign-in.
+- **Responsive behavior:** filter and create forms wrap at narrow widths; tables use the existing horizontal-scroll container. Tabs, filters, and pagination have accessible labels and keyboard operation.
 
 ## 5. RBAC and audit verification matrix
 
@@ -92,27 +90,27 @@ Define a small, stable event vocabulary and minimum event fields: timestamp, act
 | Read audit events | Yes | No | No | No | No |
 | Use ordinary authenticated read routes | Yes | Yes | Yes | Yes | No |
 | Perform analyst mutations | Yes | Yes | No | No | No |
-| Read minimal health/readiness signal | To be decided per probe contract | To be decided | To be decided | To be decided | To be decided |
+| Read minimal health/readiness signal | Yes | Yes | Yes | Yes | Yes |
 
-Tests must verify both allowed and denied access, including unauthenticated requests. Any future route added to the administrative surface must have explicit role expectations and a corresponding API test.
+RBAC tests verify allowed and denied access, including unauthenticated requests. Future routes on the administrative surface should continue to define explicit role expectations and matching API tests.
 
-Audit tests must verify event presence for each covered operation, atomic rollback when the audit insert or transaction fails, correct actor/resource/action, and absence of password/hash/token/secret fields. The audit-list tests must cover filters, stable ordering, pagination boundaries, and maximum page size.
+Audit tests verify event presence, atomic rollback when an audit insert fails, correct actor/action/resource, and absence of password/hash/token/secret values. Audit-list tests cover filters, stable ordering, pagination boundaries, page-size limits, and clamping.
 
-## 6. Dependency-ordered implementation tasks
+## 6. Dependency-ordered implementation record
 
-1. **Confirm contracts and migration approach.** Decide `/api/health` exposure, pagination response compatibility, audit event vocabulary, and the session-version migration. Record any deployment-probe dependencies before changing behavior.
-2. **Add focused regression tests.** Cover last-active-administrator protection, role access, existing-session revocation after password change, audit redaction/coverage, and audit transaction failure. Tests should fail against the current behavior where applicable.
-3. **Implement administrator invariant.** Add a shared transactional guard to the user role/active update path; preserve self-demotion protection and reject the final-active-admin transition.
-4. **Make audit writes transactional and complete.** Refactor the helper to avoid an internal commit, update covered mutation call sites, and verify rollback and secret redaction.
-5. **Implement session invalidation.** Add the revocation version through the database migration and token lifecycle; refresh UI identity state from `/api/auth/me`.
-6. **Harden health/error disclosure.** Implement the agreed probe contract and safe unexpected-error responses without weakening useful validation/authorization errors.
-7. **Add list pagination and filters.** Update user/audit API response contracts, then update the administration UI and tests.
-8. **Verify responsive and accessible behavior.** Exercise user/audit workflows at desktop and mobile viewport sizes, keyboard navigation, and loading/empty/error states.
-9. **Run targeted and full regression checks.** Run affected API/UI tests, the complete Python test suite, static checks, and any documented browser checks. Update implementation status/QA documentation with actual results only after they are measured.
+1. **Confirm contracts and migration approach — complete.** Health is public/minimal, paginated envelopes are the API contract, and migration 3 adds the session version.
+2. **Add focused regression tests — complete.** Coverage includes concurrency, session revocation, redaction, audit rollback, pagination, health, and safe unexpected errors.
+3. **Implement administrator invariant — complete.** User changes serialize and revalidate the acting administrator.
+4. **Make audit writes transactional and complete — complete.** Covered mutation call sites now stage audit rows in the business transaction.
+5. **Implement session invalidation — complete.** Password/role/active updates revoke prior tokens and the UI refreshes identity on focus.
+6. **Harden health/error disclosure — complete.** Health exposes only readiness and operational failures use safe client messages with server diagnostics.
+7. **Add list pagination and filters — complete.** The API and admin screens support bounded pages and filters.
+8. **Verify responsive and accessible behavior — complete.** Browser smoke checks covered desktop and 390px mobile widths, keyboard-operable controls, and intentional table scrolling.
+9. **Run regression checks — complete.** Results are recorded below.
 
-## 7. Test plan
+## 7. Verification
 
-### API and data integrity
+Focused API/data-integrity tests cover:
 
 - An administrator cannot demote or disable themself (existing behavior) or the last other active administrator.
 - With two or more active administrators, demoting/disabling one succeeds and leaves at least one active administrator.
@@ -125,31 +123,25 @@ Audit tests must verify event presence for each covered operation, atomic rollba
 - Health behavior matches the chosen deployment probe contract.
 - User/audit pagination and filters return stable, correctly bounded results, including empty and out-of-range pages.
 
-### Browser
+The browser UI was smoke-tested at 1280px desktop and 390px mobile widths. At 390px the document stayed 390px wide, filters fit, and the table remained inside a horizontally scrollable 356px container.
 
-- Administrator can create a user, filter/page audit events, and see clear success/error feedback.
-- Role changes and password resets are reflected in already-open sessions without allowing stale UI state to authorize server operations.
-- At desktop and narrow mobile widths, admin tables, forms, filters, and pagination remain usable.
-- Keyboard-only navigation and accessible labels work for tabs, filters, dialogs, and pagination.
+The user and audit lists expose labelled filters, keyboard-operable tabs and pagination, and escaped structured detail rendering. The tab refreshes `/api/auth/me` on focus; server authorization remains authoritative.
 
-### Regression
+### Regression results
 
-- Run the repository's documented test/build/static-check commands from `README.md`.
-- The prior reported baseline was `pytest -q tests/`: 86 passed and 1 failed because `scripts/check_scope.py` was missing; excluding that single check yielded 86 passing tests. Reconfirm this baseline before implementation, then distinguish pre-existing failures from regressions.
+The full suite reported 94 passed and 1 failed. The remaining failure is `tests/test_hardening.py::test_protected_scope_matches_baseline`, which invokes the absent `scripts/check_scope.py`; the other tests passed. Python lint, JavaScript syntax, whitespace checks, and targeted API/migration tests passed.
 
-## 8. Risks and open decisions
+## 8. Remaining risks and decisions
 
-1. **Final administrator lockout:** transaction/isolation differences across SQLite and PostgreSQL can make a naïve count-then-update race-prone.
-2. **Audit gaps or partial commits:** moving commit responsibility changes transaction boundaries at existing audit call sites and can expose hidden assumptions.
-3. **Token revocation compatibility:** adding a user session version requires a migration and a deliberate policy for older tokens and existing deployments.
-4. **Error and health contract:** reducing unauthenticated health details can break deployment probes; generic errors must not conceal operational failures from operators.
-5. **List UX and scale:** pagination changes response shapes and frontend consumers; filters and details must avoid unbounded queries or leaking sensitive audit data.
-6. **Mobile behavior:** current layouts have not been verified on mobile devices or small viewports.
+1. **Deployment topology:** the protection combines process-level serialization and database row locks; it relies on the documented single application replica.
+2. **Audit durability:** audit rows are transactional but are not cryptographically tamper-proof and have no retention/export policy.
+3. **Session-version migration:** existing JWTs are intentionally invalidated on upgrade because they do not carry the new session-version claim.
+4. **Health probes:** public health is deliberately minimal; deployments that relied on detailed scheduler/database fields must use authenticated `/api/system/status`.
+5. **API response compatibility:** `/api/users` and `/api/audit` now return paginated envelopes. `/api/audit?limit=` remains a parameter alias, not a legacy list response.
 
-Open decisions to settle before implementation:
+Decisions made:
 
-- Should `/api/health` remain public with only a minimal readiness status, or require authentication in all environments?
-- Should pagination be additive (preserve a legacy response mode) or may callers adopt the new response shape directly?
-- What audit retention/export policy is required, and which actions are mandatory beyond the minimum list in this plan?
-- Should a password reset also revoke every session by default? This plan assumes yes.
-- What browser/viewport matrix is supported for responsive verification?
+- Keep `/api/health` public and minimal for probes.
+- Adopt the paginated response envelope; preserve only the `limit` parameter alias on audit queries.
+- Revoke all of a user's sessions after password, role, or active-state changes.
+- Retention/export policy and long-term supported browser matrix remain future operational decisions.

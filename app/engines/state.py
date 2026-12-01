@@ -334,7 +334,7 @@ def _apply_relation(db, asset, rel, source_id, ts, changes, obs_id, attrs):
                         float(rel.get("confidence", 1.0)), ts, {"reported_by_source": source_id}, changes, obs_id)
 
 
-def lifecycle_sweep(db: Session, inactive_after_hours: int = 48):
+def lifecycle_sweep(db: Session, inactive_after_hours: int = 48, commit=True):
     """Mark assets not observed recently as inactive; close stale inferred relationships."""
     from datetime import timedelta
     t = now()
@@ -353,5 +353,6 @@ def lifecycle_sweep(db: Session, inactive_after_hours: int = 48):
                                            Relationship.last_seen < stale).all():
         r.valid_to = t
         m += 1
-    db.commit()
+    if commit:
+        db.commit()
     return {"inactivated": n, "relationships_closed": m}

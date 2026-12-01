@@ -19,8 +19,8 @@ from .engines import identity, intel, ml, risk, state
 from .models import (Anomaly, Asset, AssetIdentifier, AuditLog, Change, CollectionRun, EvalVector, Finding,
                      IdentityDecision, Investigation, ModelRun, Observation, Relationship, RiskAssessment, Service,
                      Setting, Source, User, Vulnerability)
-from .security import (ADMIN, ANALYST, ANY, ROLE_DESCRIPTIONS, ROLES, VALIDATOR, audit, current_user, encrypt_secrets,
-                       hash_password, limiter, make_token, require, verify_password)
+from .security import (ADMIN, ADMIN_USER_LOCK, ANALYST, ANY, ROLE_DESCRIPTIONS, ROLES, VALIDATOR, audit, current_user, encrypt_secrets,
+                       hash_password, limiter, make_token, require, safe_audit_detail, verify_password)
 from .util import iso, now
 
 router = APIRouter(prefix="/api")
@@ -39,7 +39,7 @@ def health(db: Session = Depends(get_db)):
     from .observability import health
     from fastapi.responses import JSONResponse
     result = health(db)
-    return JSONResponse(result, status_code=200 if result["status"] == "ok" else 503)
+    return JSONResponse({"status": result["status"]}, status_code=200 if result["status"] == "ok" else 503)
 
 
 class Login(BaseModel):
@@ -55,10 +55,11 @@ def login(body: Login, request: Request, db: Session = Depends(get_db)):
     u = db.query(User).filter(User.username == body.username).first()
     if not u or not u.active or not verify_password(body.password, u.pw_hash):
         audit(db, body.username, "auth.login_failed", "", {}, request)
+        db.commit()
         raise HTTPException(401, "Invalid credentials")
     u.last_login = now()
-    db.commit()
     audit(db, u, "auth.login", f"user:{u.id}", {}, request)
+    db.commit()
     return {"token": make_token(u), "user": {"username": u.username, "role": u.role}}
 
 
@@ -85,9 +86,19 @@ class UserPatch(BaseModel):
 
 
 @router.get("/users")
-def users(db: Session = Depends(get_db), _: User = Depends(require(*ADMIN))):
-    return [{"id": u.id, "username": u.username, "role": u.role, "active": u.active, "last_login": iso(u.last_login),
-             "created_at": iso(u.created_at)} for u in db.query(User).order_by(User.id)]
+def users(page: int = Query(1, ge=1), size: int = Query(50, ge=1, le=200),
+          q: str = Query("", max_length=64),
+          db: Session = Depends(get_db), _: User = Depends(require(*ADMIN))):
+    query = db.query(User)
+    if q.strip():
+        escaped = q.strip().lower().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        query = query.filter(func.lower(User.username).like(f"%{escaped}%", escape="\\"))
+    total = query.count()
+    page = min(page, max(1, (total + size - 1) // size))
+    rows = query.order_by(User.id).offset((page - 1) * size).limit(size).all()
+    return {"total": total, "page": page, "size": size,
+            "items": [{"id": u.id, "username": u.username, "role": u.role, "active": u.active,
+                       "last_login": iso(u.last_login), "created_at": iso(u.created_at)} for u in rows]}
 
 
 @router.post("/users", status_code=201)
@@ -96,28 +107,46 @@ def create_user(body: UserIn, request: Request, db: Session = Depends(get_db), a
         raise HTTPException(409, "username already exists")
     u = User(username=body.username, pw_hash=hash_password(body.password), role=body.role)
     db.add(u)
-    db.commit()
+    db.flush()
     audit(db, admin, "user.create", f"user:{u.id}", {"role": u.role}, request)
+    db.commit()
     return {"id": u.id, "username": u.username, "role": u.role}
 
 
 @router.patch("/users/{uid}")
 def patch_user(uid: int, body: UserPatch, request: Request, db: Session = Depends(get_db),
                admin: User = Depends(require(*ADMIN))):
-    u = db.get(User, uid)
-    if not u:
-        raise HTTPException(404, "not found")
-    if u.id == admin.id and (body.active is False or (body.role and body.role != "administrator")):
-        raise HTTPException(400, "you cannot demote or disable your own account")
-    if body.role:
-        u.role = body.role
-    if body.active is not None:
-        u.active = body.active
-    if body.password:
-        u.pw_hash = hash_password(body.password)
-    db.commit()
-    audit(db, admin, "user.update", f"user:{u.id}", {"role": u.role, "active": u.active, "password_changed": bool(body.password)}, request)
-    return {"ok": True}
+    with ADMIN_USER_LOCK:
+        admin_id = admin.id
+        db.rollback()
+        admin = db.get(User, admin_id)
+        if not admin or not admin.active or admin.role != "administrator":
+            raise HTTPException(403, "administrator privileges are no longer active")
+        db.query(User).filter(User.role == "administrator", User.active.is_(True)).with_for_update().all()
+        u = db.get(User, uid)
+        if not u:
+            raise HTTPException(404, "not found")
+        role = body.role if body.role is not None else u.role
+        active = body.active if body.active is not None else u.active
+        if u.id == admin.id and (active is False or role != "administrator"):
+            raise HTTPException(400, "you cannot demote or disable your own account")
+        removes_admin = u.role == "administrator" and u.active and (role != "administrator" or not active)
+        if removes_admin and db.query(User).filter(User.role == "administrator", User.active.is_(True)).count() <= 1:
+            raise HTTPException(409, "at least one active administrator must remain")
+        changed_identity = role != u.role or active != u.active
+        if body.role is not None:
+            u.role = body.role
+        if body.active is not None:
+            u.active = body.active
+        if body.password:
+            u.pw_hash = hash_password(body.password)
+        if changed_identity or body.password:
+            u.session_version += 1
+        audit(db, admin, "user.update", f"user:{u.id}",
+              {"role": u.role, "active": u.active, "password_changed": bool(body.password),
+               "sessions_revoked": bool(changed_identity or body.password)}, request)
+        db.commit()
+        return {"ok": True, "sessions_revoked": bool(changed_identity or body.password)}
 
 
 # ------------------------------------------------------------------ assets
@@ -193,8 +222,8 @@ def patch_asset(aid: int, body: AssetPatch, request: Request, db: Session = Depe
                   detail={"before": before, "after": body.model_dump(exclude_none=True)}))
     db.flush()
     risk.reassess_asset(db, a.id, force=True)
-    db.commit()
     audit(db, u, "asset.update", f"asset:{a.id}", body.model_dump(exclude_none=True), request)
+    db.commit()
     return services.asset_rows(db, [a])[0]
 
 
@@ -215,7 +244,9 @@ def list_observations(status: str = "", source_id: int = 0, asset_id: int = 0, p
                                        "observed_at": iso(o.observed_at), "status": o.status, "asset_id": o.asset_id,
                                        "match_outcome": o.match_outcome, "match_confidence": o.match_confidence,
                                        "quality_score": o.quality_score, "flags": (o.quality or {}).get("flags", []),
-                                       "identifiers": o.identifiers, "error": o.error} for o in pq.all()]}
+                                       "identifiers": o.identifiers,
+                                       "error": "Observation processing failed; check server logs."
+                                       if o.status == "failed" else o.error} for o in pq.all()]}
 
 
 @router.get("/observations/{oid}")
@@ -228,7 +259,9 @@ def get_observation(oid: int, db: Session = Depends(get_db), _: User = Depends(c
     from .retention import read_raw
     return {"id": o.id, "source": s.name if s else "manual", "category": o.category, "identifiers": o.identifiers,
             "attributes": o.attributes, "raw": read_raw(o), "raw_ref": o.raw_ref, "observed_at": iso(o.observed_at),
-            "collected_at": iso(o.collected_at), "status": o.status, "error": o.error, "quality": o.quality,
+            "collected_at": iso(o.collected_at), "status": o.status,
+            "error": "Observation processing failed; check server logs." if o.status == "failed" else o.error,
+            "quality": o.quality,
             "quality_score": o.quality_score, "asset_id": o.asset_id, "match_outcome": o.match_outcome,
             "match_confidence": o.match_confidence, "identity_decisions": [services.identity_row(d) for d in dec],
             "basis": "observed"}
@@ -258,9 +291,8 @@ def _manual_source(db):
 @router.post("/observations", status_code=202)
 def submit_observations(body: ObsBatch, request: Request, db: Session = Depends(get_db), u: User = Depends(require(*ANALYST))):
     src = _manual_source(db)
-    res = pipeline.ingest(db, src, [o.model_dump() for o in body.observations], raw_ref=f"manual:{u.username}")
-    audit(db, u, "observation.submit", f"source:{src.id}", res["counts"], request)
-    return res
+    return pipeline.ingest(db, src, [o.model_dump() for o in body.observations], raw_ref=f"manual:{u.username}",
+                           audit_actor=u, audit_request=request)
 
 
 @router.post("/observations/reprocess")
@@ -310,8 +342,8 @@ def confirm_decision(did: int, request: Request, db: Session = Depends(get_db), 
     state.refresh_identity(db, db.get(Asset, d.candidate_asset_id))
     intel.match_asset(db, db.get(Asset, d.candidate_asset_id))
     risk.reassess_asset(db, d.candidate_asset_id, force=True)
-    db.commit()
     audit(db, u, "identity.confirm", f"decision:{d.id}", {"merged": d.asset_id, "into": d.candidate_asset_id}, request)
+    db.commit()
     return services.identity_row(d)
 
 
@@ -328,8 +360,8 @@ def reject_decision(did: int, request: Request, db: Session = Depends(get_db), u
         a.identity_status, a.identity_confidence = "confirmed", max(a.identity_confidence or 0, 0.8)
         db.add(Change(asset_id=a.id, ts=now(), kind="identity_decision", summary=f"Analyst {u.username} confirmed this is a separate asset",
                       detail={"decision": d.id}))
-    db.commit()
     audit(db, u, "identity.reject", f"decision:{d.id}", {}, request)
+    db.commit()
     return services.identity_row(d)
 
 
@@ -350,8 +382,8 @@ def revert_decision(did: int, request: Request, db: Session = Depends(get_db), u
             raise HTTPException(409, "nothing to revert for this decision")
     except ValueError as e:
         raise HTTPException(409, str(e))
-    db.commit()
     audit(db, u, "identity.revert", f"decision:{d.id}", {}, request)
+    db.commit()
     return services.identity_row(d)
 
 
@@ -437,8 +469,8 @@ def triage_finding(fid: int, body: TriageIn, request: Request, db: Session = Dep
         result = remediation.update(db, f, body.model_dump(exclude_unset=True), u.username)
     except (ValueError, TypeError) as e:
         raise HTTPException(422, str(e)) from e
-    db.commit()
     audit(db, u, "finding.triage", f"finding:{fid}", body.model_dump(), request)
+    db.commit()
     return result
 
 
@@ -447,7 +479,8 @@ class VerificationIn(BaseModel):
 
 
 @router.post("/findings/{fid}/verify")
-def verify_finding(fid: int, body: VerificationIn, db: Session = Depends(get_db), u: User = Depends(require(*ANALYST))):
+def verify_finding(fid: int, body: VerificationIn, request: Request, db: Session = Depends(get_db),
+                   u: User = Depends(require(*ANALYST))):
     from . import remediation
     f = db.get(Finding, fid)
     if not f:
@@ -456,8 +489,8 @@ def verify_finding(fid: int, body: VerificationIn, db: Session = Depends(get_db)
         result = remediation.verify(db, f, body.observation_id, u.username)
     except ValueError as e:
         raise HTTPException(422, str(e)) from e
+    audit(db, u, "finding.verified", f"finding:{fid}", {"observation_id": body.observation_id}, request)
     db.commit()
-    audit(db, u, "finding.verified", f"finding:{fid}", {"observation_id": body.observation_id})
     return result
 
 
@@ -521,36 +554,48 @@ def intelligence(db: Session = Depends(get_db), _: User = Depends(current_user))
 
 
 @router.post("/intelligence/kev-sync")
-def kev_sync(db: Session = Depends(get_db), u: User = Depends(require(*ADMIN))):
+def kev_sync(request: Request, db: Session = Depends(get_db), u: User = Depends(require(*ADMIN))):
     try:
-        res = intel.sync_kev(db)
-    except Exception as e:  # noqa: BLE001
-        raise HTTPException(502, f"KEV feed unavailable from this deployment: {type(e).__name__}: {e}"[:300])
+        res = intel.sync_kev(db, commit=False)
+    except Exception:
+        import logging
+        logging.getLogger("asivm.api").exception("KEV synchronization failed")
+        db.rollback()
+        raise HTTPException(502, "KEV feed synchronization failed; check server logs.")
     s = db.get(Setting, "kev_sync")
     val = {"at": iso(now()), **res}
     if s:
         s.value = val
     else:
         db.add(Setting(key="kev_sync", value=val))
-    risk.reassess_all(db, force=True)
-    audit(db, u, "intel.kev_sync", "", res)
+    risk.reassess_all(db, force=True, commit=False)
+    audit(db, u, "intel.kev_sync", "", res, request)
+    db.commit()
     return res
 
 
 @router.post("/intelligence/nvd/{cve}")
-def nvd_sync(cve: str, db: Session = Depends(get_db), u: User = Depends(require(*ADMIN))):
+def nvd_sync(cve: str, request: Request, db: Session = Depends(get_db), u: User = Depends(require(*ADMIN))):
     try:
-        res = intel.sync_nvd_cve(db, cve.upper())
-    except Exception as e:  # noqa: BLE001
-        raise HTTPException(502, f"NVD unavailable from this deployment: {type(e).__name__}: {e}"[:300])
+        res = intel.sync_nvd_cve(db, cve.upper(), commit=False)
+    except Exception:
+        import logging
+        logging.getLogger("asivm.api").exception("NVD synchronization failed for %s", cve)
+        db.rollback()
+        raise HTTPException(502, "NVD synchronization failed; check server logs.")
+    audit(db, u, "intel.nvd_sync", cve.upper(), {"updated": bool(res.get("updated"))}, request)
+    db.commit()
     return res
 
 
 @router.post("/intelligence/rematch")
-def rematch(db: Session = Depends(get_db), u: User = Depends(require(*ADMIN))):
-    n = intel.rematch_all(db)
-    risk.reassess_all(db, force=True)
-    return {"new_findings": n}
+def rematch(request: Request, db: Session = Depends(get_db), u: User = Depends(require(*ADMIN))):
+    n = intel.rematch_all(db, commit=False)
+    risk.reassess_all(db, force=True, commit=False)
+    result = {"new_findings": n}
+    audit(db, u, "intel.rematch", "", result, request)
+    db.commit()
+    return result
 
 
 @router.get("/anomalies")
@@ -576,8 +621,8 @@ def review_anomaly(xid: int, body: AnomalyPatch, request: Request, db: Session =
         raise HTTPException(404, "not found")
     x.status, x.review_note, x.reviewer, x.reviewed_at = body.status, body.note, u.username, now()
     risk.reassess_asset(db, x.asset_id, force=True)
-    db.commit()
     audit(db, u, "anomaly.review", f"anomaly:{xid}", body.model_dump(), request)
+    db.commit()
     return services.anomaly_row(x)
 
 
@@ -639,8 +684,9 @@ def add_relationship(body: RelIn, request: Request, db: Session = Depends(get_db
                                   {"asserted_by": u.username}, ch, None)
     if not r:
         raise HTTPException(400, "invalid relationship")
-    risk.reassess_all(db, force=True)
+    risk.reassess_all(db, force=True, commit=False)
     audit(db, u, "relationship.create", f"asset:{body.src_id}", body.model_dump(), request)
+    db.commit()
     return {"ok": True}
 
 
@@ -650,8 +696,8 @@ def close_relationship(rid: int, request: Request, db: Session = Depends(get_db)
     if not r:
         raise HTTPException(404, "not found")
     r.valid_to = now()
-    db.commit()
     audit(db, u, "relationship.close", f"relationship:{rid}", {}, request)
+    db.commit()
     return {"ok": True}
 
 
@@ -713,8 +759,9 @@ def create_investigation(body: InvIn, request: Request, db: Session = Depends(ge
         x.asset_id for x in db.query(Anomaly).filter(Anomaly.id.in_(body.anomaly_ids or [0]))}
     i.asset_ids = sorted(set(body.asset_ids) | extra)
     db.add(i)
-    db.commit()
+    db.flush()
     audit(db, u, "investigation.create", f"investigation:{i.id}", {"title": i.title}, request)
+    db.commit()
     return services.investigation_detail(db, i)
 
 
@@ -729,8 +776,8 @@ def patch_investigation(iid: int, body: InvPatch, request: Request, db: Session 
     _check_refs(db, body.asset_ids, body.finding_ids, body.anomaly_ids)
     for k, v in body.model_dump(exclude_none=True).items():
         setattr(i, k, sorted(set(v)) if k.endswith("_ids") else v)
-    db.commit()
     audit(db, u, "investigation.update", f"investigation:{i.id}", body.model_dump(exclude_none=True), request)
+    db.commit()
     return services.investigation_detail(db, i)
 
 
@@ -739,9 +786,11 @@ class NoteIn(BaseModel):
 
 
 @router.post("/investigations/{iid}/notes")
-def add_note(iid: int, body: NoteIn, db: Session = Depends(get_db), u: User = Depends(require(*ANALYST))):
+def add_note(iid: int, body: NoteIn, request: Request, db: Session = Depends(get_db),
+             u: User = Depends(require(*ANALYST))):
     i = _inv(db, iid)
     i.notes = [*(i.notes or []), {"ts": iso(now()), "user": u.username, "text": body.text}]
+    audit(db, u, "investigation.note", f"investigation:{i.id}", {}, request)
     db.commit()
     return services.investigation_detail(db, i)
 
@@ -764,8 +813,8 @@ def validate_investigation(iid: int, body: ValidateIn, request: Request, db: Ses
     if label:
         for x in db.query(Anomaly).filter(Anomaly.id.in_(i.anomaly_ids or [0]), Anomaly.status == "new"):
             x.status, x.reviewer, x.reviewed_at, x.review_note = label, u.username, now(), f"validated via investigation #{i.id}"
-    db.commit()
     audit(db, u, "investigation.validate", f"investigation:{i.id}", body.model_dump(), request)
+    db.commit()
     return services.investigation_detail(db, i)
 
 
@@ -795,7 +844,8 @@ def source_row(s: Source):
     return {"id": s.id, "name": s.name, "kind": s.kind, "kind_label": c.label if c else s.kind, "category": s.category,
             "enabled": s.enabled, "verified": s.verified, "frequency_minutes": s.frequency_minutes, "status": s.status,
             "auth_status": s.auth_status, "last_success": iso(s.last_success), "last_attempt": iso(s.last_attempt),
-            "last_error": s.last_error, "has_secrets": bool(s.secrets_enc), "schedulable": bool(c and c.schedulable),
+            "last_error": "Integration operation failed; check server logs." if s.last_error else None,
+            "has_secrets": bool(s.secrets_enc), "schedulable": bool(c and c.schedulable),
             "accepts_upload": bool(c and c.accepts_upload), "config": s.config or {}}
 
 
@@ -822,8 +872,9 @@ def create_integration(body: SourceIn, request: Request, db: Session = Depends(g
                secrets_enc=encrypt_secrets(body.secrets) if body.secrets else None, enabled=body.enabled,
                verified=body.verified, frequency_minutes=body.frequency_minutes)
     db.add(s)
-    db.commit()
+    db.flush()
     audit(db, u, "integration.create", f"source:{s.id}", {"name": s.name, "kind": s.kind}, request)
+    db.commit()
     return source_row(s)
 
 
@@ -842,8 +893,8 @@ def patch_integration(sid: int, body: SourcePatch, request: Request, db: Session
         s.secrets_enc = encrypt_secrets(d.pop("secrets")) if body.secrets else None
     for k, v in d.items():
         setattr(s, k, v)
+    audit(db, u, "integration.update", f"source:{s.id}", {"changed_fields": sorted(d)}, request)
     db.commit()
-    audit(db, u, "integration.update", f"source:{s.id}", {k: v for k, v in d.items() if k != "secrets"}, request)
     return source_row(s)
 
 
@@ -851,35 +902,42 @@ def patch_integration(sid: int, body: SourcePatch, request: Request, db: Session
 def delete_integration(sid: int, request: Request, db: Session = Depends(get_db), u: User = Depends(require(*ADMIN))):
     s = _source(db, sid)
     s.enabled = False
-    db.commit()
     audit(db, u, "integration.disable", f"source:{s.id}", {}, request)
+    db.commit()
     return {"ok": True, "note": "Integration disabled; its observations are retained as evidence."}
 
 
 @router.post("/integrations/{sid}/test")
-def test_integration(sid: int, db: Session = Depends(get_db), u: User = Depends(require(*ADMIN))):
+def test_integration(sid: int, request: Request, db: Session = Depends(get_db), u: User = Depends(require(*ADMIN))):
     from .security import decrypt_secrets
     s = _source(db, sid)
     c = REGISTRY[s.kind]
     try:
         res = c.test(s.config or {}, decrypt_secrets(s.secrets_enc))
         s.auth_status = "ok"
+        audit(db, u, "integration.test", f"source:{s.id}", {"ok": True}, request)
         db.commit()
         return res
-    except Exception as e:  # noqa: BLE001
-        s.auth_status = "failed" if "authentication" in str(e) else s.auth_status
+    except Exception:
+        import logging
+        logging.getLogger("asivm.api").exception("integration test failed for source %s", sid)
+        s.auth_status = "failed"
+        audit(db, u, "integration.test", f"source:{s.id}", {"ok": False}, request)
         db.commit()
-        return {"ok": False, "detail": f"{type(e).__name__}: {e}"[:400]}
+        return {"ok": False, "detail": "Integration test failed; check server logs."}
 
 
 @router.post("/integrations/{sid}/collect", status_code=202)
-def collect_integration(sid: int, db: Session = Depends(get_db), u: User = Depends(require(*ADMIN))):
+def collect_integration(sid: int, request: Request, db: Session = Depends(get_db),
+                        u: User = Depends(require(*ADMIN))):
     from .jobs import enqueue
     src = _source(db, sid)
     conn = REGISTRY.get(src.kind)
     if not src.enabled: raise HTTPException(409, "integration is disabled")
     if not conn or not conn.schedulable: raise HTTPException(400, "this integration is import-only")
-    job = enqueue(db, "collection", sid, u.username)
+    job = enqueue(db, "collection", sid, u.username, commit=False)
+    audit(db, u, "collection.queue", f"source:{sid}", {"job_id": job.id}, request)
+    db.commit()
     return {"status": job.status, "job_id": job.id}
 
 
@@ -893,15 +951,15 @@ def import_integration(sid: int, body: ImportIn, db: Session = Depends(get_db), 
     _source(db, sid)
     try:
         run = collector.run_import(db, sid, body.content, body.filename, user=u.username)
-    except ConnectorError as e:
-        raise HTTPException(400, str(e))
+    except ConnectorError:
+        raise HTTPException(400, "Import rejected; verify the file format and integration configuration.")
     return run_row(run)
 
 
 def run_row(r: CollectionRun):
     return {"id": r.id, "started": iso(r.started), "finished": iso(r.finished), "status": r.status, "trigger": r.trigger,
             "received": r.received, "processed": r.processed, "duplicates": r.duplicates, "rejected": r.rejected,
-            "failed": r.failed, "error": r.error}
+            "failed": r.failed, "error": "Operation failed; check server logs." if r.error else None}
 
 
 @router.get("/integrations/{sid}/runs")
@@ -930,6 +988,7 @@ def assistant_query(body: AskIn, request: Request, db: Session = Depends(get_db)
     res = assistant_mod.answer(db, body.question, ctx, [h for h in body.history if isinstance(h, dict)][-8:])
     res["suggestions"] = assistant_mod.suggestions(db, ctx)
     audit(db, u, "assistant.query", "", {"q": body.question[:200], "mode": res.get("mode")}, request)
+    db.commit()
     return res
 
 
@@ -957,6 +1016,7 @@ def get_report(kind: str, request: Request, format: Literal["json", "csv", "html
     except KeyError:
         raise HTTPException(404, "unknown report")
     audit(db, u, "report.generate", kind, {"format": format}, request)
+    db.commit()
     if format == "csv":
         return Response(services.report_csv(rep), media_type="text/csv",
                         headers={"Content-Disposition": f'attachment; filename="deepsight-{kind}.csv"'})
@@ -968,15 +1028,23 @@ def get_report(kind: str, request: Request, format: Literal["json", "csv", "html
 
 # ------------------------------------------------------------------ administration / system
 @router.get("/audit")
-def audit_log(limit: int = Query(200, ge=1, le=1000), user: str = "", action: str = "", db: Session = Depends(get_db),
+def audit_log(page: int = Query(1, ge=1), size: int = Query(50, ge=1, le=200),
+              user: str = Query("", max_length=64), action: str = Query("", max_length=64),
+              limit: Optional[int] = Query(None, ge=1, le=200), db: Session = Depends(get_db),
               _: User = Depends(require(*ADMIN))):
+    if limit is not None:
+        size = limit
     q = db.query(AuditLog)
     if user:
-        q = q.filter(AuditLog.user == user)
+        q = q.filter(func.lower(AuditLog.user) == user.strip().lower())
     if action:
-        q = q.filter(AuditLog.action.like(f"{action}%"))
-    return [{"id": a.id, "ts": iso(a.ts), "user": a.user, "action": a.action, "resource": a.resource, "detail": a.detail, "ip": a.ip}
-            for a in q.order_by(AuditLog.id.desc()).limit(limit)]
+        q = q.filter(AuditLog.action.like(f"{action.strip()}%"))
+    total = q.count()
+    page = min(page, max(1, (total + size - 1) // size))
+    rows = q.order_by(AuditLog.id.desc()).offset((page - 1) * size).limit(size).all()
+    return {"total": total, "page": page, "size": size,
+            "items": [{"id": a.id, "ts": iso(a.ts), "user": a.user, "action": a.action, "resource": a.resource,
+                       "detail": safe_audit_detail(a.detail or {}), "ip": a.ip} for a in rows]}
 
 
 @router.get("/system/status")
@@ -1000,13 +1068,19 @@ def system_status(request: Request, db: Session = Depends(get_db), _: User = Dep
 
 
 @router.post("/system/lifecycle-sweep")
-def lifecycle(db: Session = Depends(get_db), u: User = Depends(require(*ADMIN))):
-    return state.lifecycle_sweep(db, settings.inactive_after_hours)
+def lifecycle(request: Request, db: Session = Depends(get_db), u: User = Depends(require(*ADMIN))):
+    result = state.lifecycle_sweep(db, settings.inactive_after_hours, commit=False)
+    audit(db, u, "system.lifecycle_sweep", "", result, request)
+    db.commit()
+    return result
 
 
 @router.post("/system/reassess")
-def reassess(db: Session = Depends(get_db), u: User = Depends(require(*ADMIN))):
-    return {"assets": risk.reassess_all(db, force=True)}
+def reassess(request: Request, db: Session = Depends(get_db), u: User = Depends(require(*ADMIN))):
+    result = {"assets": risk.reassess_all(db, force=True, commit=False)}
+    audit(db, u, "system.reassess", "", result, request)
+    db.commit()
+    return result
 
 
 
@@ -1022,14 +1096,15 @@ def assessment_age(db: Session = Depends(get_db), _: User = Depends(current_user
 
 
 @router.put("/settings/assessment-age")
-def set_assessment_age(body: FreshnessSetting, db: Session = Depends(get_db), u: User = Depends(require(*ADMIN))):
+def set_assessment_age(body: FreshnessSetting, request: Request, db: Session = Depends(get_db),
+                       u: User = Depends(require(*ADMIN))):
     row = db.get(Setting, "assessment_age_hours")
     if row:
         row.value = body.hours
     else:
         db.add(Setting(key="assessment_age_hours", value=body.hours))
+    audit(db, u, "settings.assessment_age", detail={"hours": body.hours}, request=request)
     db.commit()
-    audit(db, u, "settings.assessment_age", detail={"hours": body.hours})
     return {"hours": body.hours}
 
 
@@ -1102,8 +1177,8 @@ def bulk_triage(body: BulkTriageIn, db: Session = Depends(get_db), u: User = Dep
     except (ValueError, TypeError) as e:
         db.rollback()
         raise HTTPException(422, str(e)) from e
-    db.commit()
     audit(db, u, "finding.bulk_triage", detail={"finding_ids":ids})
+    db.commit()
     return {"updated":len(rows)}
 
 
@@ -1126,7 +1201,8 @@ class EPSSRecord(BaseModel):
 
 
 @router.post("/intelligence/epss")
-def import_epss(body: list[EPSSRecord], db: Session = Depends(get_db), _: User = Depends(require(*ADMIN))):
+def import_epss(body: list[EPSSRecord], request: Request, db: Session = Depends(get_db),
+                u: User = Depends(require(*ADMIN))):
     from .util import parse_ts
     for item in body:
         if parse_ts(item.date) > now(): raise HTTPException(422, "EPSS date cannot be in the future")
@@ -1134,16 +1210,21 @@ def import_epss(body: list[EPSSRecord], db: Session = Depends(get_db), _: User =
         row = db.get(Setting, key)
         if row: row.value = item.model_dump()
         else: db.add(Setting(key=key, value=item.model_dump()))
+    risk.reassess_all(db, commit=False)
+    result = {"imported": len(body), "basis": "ML-predicted by FIRST EPSS; not confirmed exploitation"}
+    audit(db, u, "intel.epss_import", "", {"records": len(body)}, request)
     db.commit()
-    risk.reassess_all(db)
-    return {"imported": len(body), "basis": "ML-predicted by FIRST EPSS; not confirmed exploitation"}
+    return result
 
 
 @router.post("/intelligence/nvd-import")
-def nvd_import(body: dict, db: Session = Depends(get_db), _: User = Depends(require(*ADMIN))):
-    result = intel.import_nvd_json(db, body)
-    result["new_findings"] = intel.rematch_all(db)
-    risk.reassess_all(db)
+def nvd_import(body: dict, request: Request, db: Session = Depends(get_db), u: User = Depends(require(*ADMIN))):
+    result = intel.import_nvd_json(db, body, commit=False)
+    result["new_findings"] = intel.rematch_all(db, commit=False)
+    risk.reassess_all(db, commit=False)
+    audit(db, u, "intel.nvd_import", "", {"updated": result.get("updated"), "new_findings": result["new_findings"]},
+          request)
+    db.commit()
     return result
 
 
@@ -1160,21 +1241,28 @@ def attack_paths(db: Session = Depends(get_db), _: User = Depends(current_user))
 
 
 @router.post("/webhooks/dispatch")
-def dispatch_webhooks(db: Session = Depends(get_db), _: User = Depends(require(*ADMIN))):
+def dispatch_webhooks(request: Request, db: Session = Depends(get_db), u: User = Depends(require(*ADMIN))):
     from .notifications import dispatch
-    return dispatch(db)
+    result = dispatch(db)
+    audit(db, u, "webhook.dispatch", "", result, request)
+    db.commit()
+    return result
 
 
 @router.get("/webhooks/deliveries")
 def webhook_deliveries(db: Session = Depends(get_db), _: User = Depends(require(*ADMIN))):
     from .models import WebhookDelivery
-    return [{"id":r.id,"event_key":r.event_key,"status":r.status,"attempts":r.attempts,"error":r.error} for r in db.query(WebhookDelivery).order_by(WebhookDelivery.id.desc()).limit(100)]
+    return [{"id":r.id,"event_key":r.event_key,"status":r.status,"attempts":r.attempts,
+             "error":"Delivery failed; check server logs." if r.error else None}
+            for r in db.query(WebhookDelivery).order_by(WebhookDelivery.id.desc()).limit(100)]
 
 
 @router.get("/jobs")
 def background_jobs(db: Session = Depends(get_db), _: User = Depends(require(*ADMIN))):
     from .models import BackgroundJob
-    return [{"id":j.id,"kind":j.kind,"status":j.status,"attempts":j.attempts,"heartbeat":iso(j.heartbeat),"error":j.error} for j in db.query(BackgroundJob).order_by(BackgroundJob.id.desc()).limit(100)]
+    return [{"id":j.id,"kind":j.kind,"status":j.status,"attempts":j.attempts,"heartbeat":iso(j.heartbeat),
+             "error":"Job failed; check server logs." if j.error else None}
+            for j in db.query(BackgroundJob).order_by(BackgroundJob.id.desc()).limit(100)]
 
 
 @router.get("/metrics", response_class=Response)

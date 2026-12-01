@@ -48,22 +48,25 @@ def run_collection(db: Session, source_id: int, trigger="manual", user="system")
     run = CollectionRun(source_id=src.id, trigger=trigger)
     db.add(run)
     src.status, src.last_attempt = "running", now()
+    audit(db, user, "collection.run", f"source:{src.id}", {"trigger": trigger, "status": "started"})
     db.commit()
     try:
         raws = conn.collect(src.config or {}, decrypt_secrets(src.secrets_enc))
         counts = pipeline.ingest(db, src, raws)["counts"]
-        _finish(db, run, src, "ok" if counts.get("failed", 0) == 0 else "partial", counts)
+        status = "ok" if counts.get("failed", 0) == 0 else "partial"
+        audit(db, user, "collection.run", f"source:{src.id}", {"trigger": trigger, "status": status})
+        _finish(db, run, src, status, counts)
         if run.status == "partial":
             src.status = "error"
             src.last_error = f"{counts['failed']} observation(s) failed processing"
             db.commit()
-    except Exception as e:  # noqa: BLE001
-        log.warning("collection failed for %s: %s", src.name, e)
+    except Exception:  # noqa: BLE001
+        log.exception("collection failed for %s", src.name)
         db.rollback()
         src = db.get(Source, source_id)
         run = db.get(CollectionRun, run.id)
-        _finish(db, run, src, "error", error=f"{type(e).__name__}: {e}"[:1000])
-    audit(db, user, "collection.run", f"source:{src.id}", {"trigger": trigger, "status": run.status})
+        audit(db, user, "collection.run", f"source:{src.id}", {"trigger": trigger, "status": "error"})
+        _finish(db, run, src, "error", error="Collection failed; check server logs.")
     return run
 
 
@@ -86,6 +89,7 @@ def _run_import(db: Session, source_id: int, content: str, filename: str, user="
     run = CollectionRun(source_id=src.id, trigger="import")
     db.add(run)
     src.last_attempt = now()
+    audit(db, user, "integration.import", f"source:{src.id}", {"file": filename, "status": "started"})
     db.commit()
     try:
         ref = save_evidence(src.id, filename, content)
@@ -93,13 +97,16 @@ def _run_import(db: Session, source_id: int, content: str, filename: str, user="
         for r in raws:
             r.pop("_launch", None)
         counts = pipeline.ingest(db, src, raws, raw_ref=ref)["counts"]
-        _finish(db, run, src, "ok" if counts.get("failed", 0) == 0 else "partial", counts)
-    except Exception as e:  # noqa: BLE001
+        status = "ok" if counts.get("failed", 0) == 0 else "partial"
+        audit(db, user, "integration.import", f"source:{src.id}", {"file": filename, "status": status})
+        _finish(db, run, src, status, counts)
+    except Exception:  # noqa: BLE001
+        log.exception("integration import failed for source %s", source_id)
         db.rollback()
         src = db.get(Source, source_id)
         run = db.get(CollectionRun, run.id)
-        _finish(db, run, src, "error", error=f"{type(e).__name__}: {e}"[:1000])
-    audit(db, user, "integration.import", f"source:{src.id}", {"file": filename, "status": run.status})
+        audit(db, user, "integration.import", f"source:{src.id}", {"file": filename, "status": "error"})
+        _finish(db, run, src, "error", error="Import failed; check server logs.")
     return run
 
 

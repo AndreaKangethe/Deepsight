@@ -14,6 +14,7 @@ This repository is a **prototype** that implements selected parts of a larger pr
 | Rehearse a full workflow end to end | [Operator walkthrough](docs/OPERATOR_WALKTHROUGH.html) |
 | Understand how it is built | [Architecture](docs/ARCHITECTURE.md) |
 | See what is implemented, measured and planned | [Implementation status](docs/IMPLEMENTATION_STATUS.md) |
+| Review administrator hardening changes | [Administration implementation plan](docs/admin-implementation-plan.md) |
 | See test results and open issues | [QA record](docs/QA.md) · [Validation](docs/VALIDATION.md) |
 | Continue the work | [HANDOFF.md](HANDOFF.md) · [CHANGELOG.md](CHANGELOG.md) |
 

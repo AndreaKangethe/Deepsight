@@ -20,6 +20,7 @@ class User(Base):
     pw_hash = Column(String(256), nullable=False)
     role = Column(String(24), nullable=False, default="readonly")
     active = Column(Boolean, default=True)
+    session_version = Column(Integer, nullable=False, default=0)
     created_at = Column(DateTime, default=now)
     last_login = Column(DateTime)
 

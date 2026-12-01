@@ -238,11 +238,12 @@ def match_asset(db: Session, asset: Asset, ts=None):
     return created
 
 
-def rematch_all(db: Session):
+def rematch_all(db: Session, commit=True):
     n = 0
     for a in db.query(Asset).filter(Asset.merged_into.is_(None)).all():
         n += len(match_asset(db, a))
-    db.commit()
+    if commit:
+        db.commit()
     return n
 
 
@@ -302,7 +303,7 @@ def apply_reported_findings(db: Session, asset: Asset, findings: list, source_id
 
 
 # ------------------------------------------------------------------ feeds
-def import_kev_json(db: Session, data: dict):
+def import_kev_json(db: Session, data: dict, commit=True):
     n_new = n_flag = 0
     for item in data.get("vulnerabilities", []):
         cve = item.get("cveID")
@@ -319,17 +320,18 @@ def import_kev_json(db: Session, data: dict):
                                  enriched=False, affected=[],
                                  remediation=item.get("requiredAction"), severity="unknown"))
             n_new += 1
-    db.commit()
+    if commit:
+        db.commit()
     return {"new": n_new, "flagged_existing": n_flag, "total_in_feed": len(data.get("vulnerabilities", []))}
 
 
-def sync_kev(db: Session):
+def sync_kev(db: Session, commit=True):
     r = httpx.get(KEV_URL, timeout=60, follow_redirects=True)
     r.raise_for_status()
-    return import_kev_json(db, r.json())
+    return import_kev_json(db, r.json(), commit=commit)
 
 
-def import_nvd_json(db: Session, data: dict):
+def import_nvd_json(db: Session, data: dict, commit=True):
     n = 0
     for item in data.get("vulnerabilities", []):
         c = item.get("cve") or {}
@@ -358,11 +360,12 @@ def import_nvd_json(db: Session, data: dict):
         v.source = "nvd"
         v.affected = [{"nvd_config": x} for x in c.get("configurations", [])]
         n += 1
-    db.commit()
+    if commit:
+        db.commit()
     return {"updated": n}
 
 
-def sync_nvd_cve(db: Session, cve_id: str):
+def sync_nvd_cve(db: Session, cve_id: str, commit=True):
     r = httpx.get(NVD_URL, params={"cveId": cve_id}, timeout=60)
     r.raise_for_status()
-    return import_nvd_json(db, r.json())
+    return import_nvd_json(db, r.json(), commit=commit)
