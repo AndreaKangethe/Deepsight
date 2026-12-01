@@ -16,16 +16,16 @@ MACHINE LEARNING-DRIVEN ATTACK SURFACE INTELLIGENCE AND VULNERABILITY MANAGEMENT
 ## State of the work
 - Prototype of selected parts of the DEEPSIGHT vision. Keep the vision and the prototype's demonstrable behaviour separate in
   every document: capabilities not yet built are described in the future tense, not as defects.
-- Verified on 28 November 2026: 87 tests pass on SQLite, ruff, `node --check`, compileall and the protected-scope check
-  (15 of 15). See `docs/QA.md` section 0.
+- Verified on 28 November 2026: 87 tests pass on SQLite, ruff, `node --check` and compileall. See `docs/QA.md` section 0.
+  These are historical results and must be re-run after code changes.
 - Interface: Monitor (Overview, Work queue, Assets, Findings, Infrastructure), Analyze (Intelligence, Investigations, Reports),
   Platform (Integrations, Global search, Administration) and the assistant panel. New installations are empty.
   `/api/effectiveness` and `/api/coverage/*` remain as APIs without a page.
 
 ## Open items
-1. **PyJWT advisories.** `pip-audit` reports PyJWT 2.12.1 advisories (fixed in 2.13.0–2.15.0). Left unchanged because tokens and
-   sessions are out of scope. The full suite passes on 2.15.1 in a scratch environment, so the upgrade is a deliberate one-line
-   change when you choose to make it. The `dependency-audit` CI job fails until then.
+1. **PyJWT advisories.** `pip-audit` reports advisories against PyJWT 2.12.1. A scratch-environment test passed on 2.15.1,
+   but the pinned dependency has not yet been upgraded. Treat this as an active security improvement, verify compatibility,
+   update the dependency constraints and rerun the full test and audit suites.
 2. **Not re-run since the original 1.1.0 pass:** PostgreSQL suite, Docker image build and compose stack, the four-container lab,
    browser walk through, backup/restore, load and evaluation scripts. The saved Docker build log came from a `Dockerfile.qa`
    that is not in this repository; run `docker build -t deepsight:1.1.1 .` to confirm the shipped `Dockerfile`.
@@ -33,9 +33,15 @@ MACHINE LEARNING-DRIVEN ATTACK SURFACE INTELLIGENCE AND VULNERABILITY MANAGEMENT
 4. **Small, synthetic validation sets.** Identity (16 pairs), anomaly (12 events), assistant (4 questions), load (up to 5,001 assets).
 5. **Not exercised:** KEV/NVD network sync, Claude assistant mode, webhooks to a real receiver, multi-replica operation.
 
-## Scope rule
-Login, sign-in, sessions, tokens, passwords, roles and access control are deliberately untouched. Run
-`python scripts/check_scope.py` before every release; it compares those functions with `qa/protected-scope-baseline.json`.
-Change the baseline (`--write-baseline`) only for a reviewed, deliberate change to that code.
+## Development and change policy
+All parts of DEEPSIGHT are open to improvement, including the web interface, Administration, authentication, sessions,
+tokens, password handling, roles, permissions, APIs, database models, integrations, scanning, ML and deployment.
+There is no permanently protected code area and no baseline comparison that blocks intentional changes.
+
+Changes must still be deliberate and evidence-led. Preserve user data and existing contracts where practical; document
+intentional migrations or breaking changes; review security and privacy implications; add or update automated tests; and
+run the relevant regression, dependency, deployment and browser checks before release. Authentication and authorization
+changes require particular care because they affect every account and protected operation. Never weaken security merely
+to make a feature easier to use.
 
 The supplied archive contained no database; no user data or credentials are included in this package.
