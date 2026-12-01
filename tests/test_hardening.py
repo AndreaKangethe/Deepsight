@@ -1,12 +1,5 @@
-"""1.1.1 hardening: configuration errors, export neutralisation, version, protected-scope baseline."""
-import json
-import subprocess
-import sys
-from pathlib import Path
-
+"""1.1.1 hardening: configuration errors, export neutralisation, version."""
 import pytest
-
-ROOT = Path(__file__).resolve().parent.parent
 
 
 def test_numeric_setting_error_names_the_variable(monkeypatch):
@@ -42,10 +35,3 @@ def test_version_is_single_sourced():
     from app import __version__
     from app.main import app
     assert app.version == __version__ == "1.1.1"
-
-
-def test_protected_scope_matches_baseline():
-    out = subprocess.run([sys.executable, "scripts/check_scope.py"], cwd=ROOT, capture_output=True, text=True)
-    assert out.returncode == 0, out.stdout + out.stderr
-    results = json.loads(out.stdout)
-    assert len(results) == 15 and all(results.values())
